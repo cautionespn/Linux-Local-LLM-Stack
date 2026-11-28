@@ -132,6 +132,8 @@ case "$url" in
     case "$url" in
       *'?sort=newest') f="${FAKE_PAGES:-/nonexistent}/newest.html" ;;
       */tags) nm="${url#*/library/}"; f="${FAKE_PAGES:-/nonexistent}/${nm%/tags}.tags.html" ;;
+      # family page (capabilities) or tag page (arch): <name>.html
+      */library/?*) nm="${url#*/library/}"; f="${FAKE_PAGES:-/nonexistent}/${nm}.html" ;;
       *) f=/nonexistent ;;
     esac
     [ -f "$f" ] || exit 22
@@ -143,6 +145,7 @@ if [ -n "$out" ] && [ "$out" != "/dev/null" ]; then
     if [ "${FAKE_LIVE:-*}" != "*" ]; then
       case " ${FAKE_LIVE:-} " in *" $tag "*) ;; *) printf '404 page not found' > "$out"; printf '404'; exit 0 ;; esac
     fi
+    case " ${FAKE_NOSIZE:-} " in *" $tag "*) printf '{"m":"%s"}' "$tag" > "$out"; printf '200'; exit 0 ;; esac
     canon="$tag"; for a in ${FAKE_ALIAS:-}; do [ "${a%%=*}" = "$tag" ] && canon="${a#*=}"; done
     size=1000000000; for s in ${FAKE_SIZES:-}; do [ "${s%%=*}" = "$canon" ] && size="${s#*=}"; done
     printf '{"m":"%s","config":{"size":500},"layers":[{"size":%s}]}' "$canon" "$size" > "$out"
@@ -581,11 +584,11 @@ export FAKE_LIVE="llama3.3:70b qwen3.6:35b-a3b qwen3.6:27b"
 out="$(refresh "$R" --refresh-catalog)"; p="$c.proposed"
 check '[ "$(awk "/^# --- Daily ---/ { getline; print }" "$p")" = "32|qwen3.6:35b-a3b|23|moe|daily|yes|kept" ]' "live row under its heading"
 check 'awk "/^# --- Coding ---/ { getline; print }" "$p" | grep -q "^# DEAD (404.*qwen3\.6:14b"' "dead row commented in place"
-check 'grep -q "^# REVIEW: REVIEW|qwen3\.6:27b|" "$p"' "candidate suggested"
+check 'grep -q "^# REVIEW: [^|]*|qwen3\.6:27b|" "$p"' "candidate suggested"
 check '! grep -qE "^REVIEW\|" "$p"' "no unreviewed live row"
 check 'grep -qx "# Last-Updated: 2026-01-01" "$p"' "proposal leaves Last-Updated alone"
 mv "$p" "$c"; out="$(refresh "$R" --refresh-catalog)"
-check '[ "$(grep -c "^# REVIEW: REVIEW|qwen3\.6:27b|" "$c.proposed")" -eq 1 ]' "no duplicate suggestion"
+check '[ "$(grep -c "^# REVIEW: [^|]*|qwen3\.6:27b|" "$c.proposed")" -eq 1 ]' "no duplicate suggestion"
 check '[ "$(grep -c "^# --- Suggested by --refresh-catalog" "$c.proposed")" -eq 1 ]' "no duplicate header"
 
 label="refresh apply: date stamped only on yes"
@@ -640,9 +643,9 @@ export FAKE_LIVE="llama3.3:70b qwen3.6:35b-a3b granite4.2:3b qwen3.6:27b qwen3.6
 export FAKE_ALIAS="qwen3.6:35b=qwen3.6:35b-a3b"
 export FAKE_SIZES="qwen3.6:27b=17769076433 qwen3.6:35b-a3b=22621313881 qwen3.6:122b=80999999500"
 out="$(refresh "$R" --refresh-catalog)"; p="$c.proposed"
-check 'grep -qF "# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|Confirmed in the registry. Set MIN_RAM, ROLE and NOTES; check SIZE and ARCH." "$p"' "27b suggested with SIZE rounded up"
-check 'grep -qF "# REVIEW: REVIEW|qwen3.6:122b|81.0|REVIEW|" "$p"' "122b suggested (not in the old size list)"
-check 'grep -qF "# REVIEW: REVIEW|granite4.2:30b|1.1|REVIEW|" "$p"' "size-probe fallback finds granite4.2:30b"
+check 'grep -qxF "# REVIEW: 32|qwen3.6:27b|17.8|dense|daily|yes|Auto-added $(date +%Y-%m-%d) by --refresh-catalog (arch unknown; no capabilities listed). Edit freely." "$p"' "27b suggested with SIZE rounded up"
+check 'grep -qF "# REVIEW: 128|qwen3.6:122b|81.0|dense|daily|" "$p"' "122b suggested (not in the old size list)"
+check 'grep -qF "# REVIEW: 4|granite4.2:30b|1.1|dense|daily|" "$p"' "size-probe fallback finds granite4.2:30b"
 check '! grep -qF "qwen3.6:35b|" "$p"' "alias of a catalogue tag skipped"
 check '! grep -qE "qwen3\.6:(latest|27b-q4_K_M|35b-a3b-bf16)|mtp|mlx" "$p"' "latest and build tags dropped"
 check '[ "$(grep -c "granite4.2:8b" "$p")" -eq 1 ]' "old-form suggestion not repeated"
@@ -654,7 +657,7 @@ printf '%s\n' 125b-a6b-bf16 125b-a6b-mlx-bf16 125b-a6b-nvfp4 125b-a6b-q4_K_M 125
 export FAKE_LIVE="llama3.3:70b qwen3.6:35b-a3b granite4.2:3b qwen3.6:125b-a6b-q4_K_M qwen3.6:125b-a6b-bf16"
 export FAKE_SIZES="qwen3.6:125b-a6b-q4_K_M=120058267927"
 out="$(refresh "$R" --refresh-catalog)"
-check 'grep -qF "# REVIEW: REVIEW|qwen3.6:125b-a6b-q4_K_M|120.1|moe|" "$p"' "builds-only family yields q4_K_M, ARCH moe"
+check 'grep -qF "# REVIEW: 192|qwen3.6:125b-a6b-q4_K_M|120.1|moe|daily|" "$p"' "builds-only family yields q4_K_M, ARCH moe"
 check '! grep -qF "qwen3.6:125b-a6b-bf16" "$p"' "other builds not suggested"
 
 # Independent review, 2026-11-28: an alias of a PENDING suggestion was
@@ -667,8 +670,8 @@ printf '<a href="/library/granite4.2:latest">\n' > "$PG/granite4.2.tags.html"
 export FAKE_PAGES="$PG" FAKE_ALIAS="qwen3.6:35b=qwen3.6:35b-a3b"; unset FAKE_SIZES
 export FAKE_LIVE="llama3.3:70b granite4.2:3b granite4.2:8b qwen3.6:9b qwen3.6:35b qwen3.6:35b-a3b qwen3.6:26b-a4b-it-qat"
 out="$(refresh "$R" --refresh-catalog)"; p="$c.proposed"
-check 'grep -qF "# REVIEW: REVIEW|qwen3.6:35b-a3b|1.1|moe|" "$p"' "new 35b-a3b-style tag suggested as moe"
-check 'grep -qF "# REVIEW: REVIEW|qwen3.6:26b-a4b-it-qat|1.1|moe|" "$p"' "it-qat tag kept"
+check 'grep -qF "# REVIEW: 4|qwen3.6:35b-a3b|1.1|moe|daily|" "$p"' "new 35b-a3b-style tag suggested as moe"
+check 'grep -qF "# REVIEW: 4|qwen3.6:26b-a4b-it-qat|1.1|moe|daily|" "$p"' "it-qat tag kept"
 check '! grep -qF "qwen3.6:35b|" "$p"' "alias of a kept candidate skipped"
 expect 'granite4\.2: 0 new candidate\(s\)'; reject 'Tags page unavailable for granite4\.2'
 check '! grep -qF "granite4.2:8b" "$p"' "no size-probe fallback for a latest-only page"
@@ -677,6 +680,82 @@ check '! grep -qF "qwen3.6:35b|" "$c.proposed"' "alias of a pending suggestion s
 check '[ "$(grep -c "qwen3.6:35b-a3b|" "$c.proposed")" -eq 1 ]' "pending suggestion not duplicated"
 expect 'qwen3\.6: 0 new candidate\(s\)'
 unset FAKE_ALIAS
+
+# 1.3.0: every field filled in; --accept-new adds the catalogue's own
+# families' new models as live rows (Chris, 2026-11-28).
+label="refresh 1.3.0: every field filled (MIN_RAM, ARCH, ROLE, NOTES)"
+R="$T/refresh9"; mkdir -p "$R"; c="$R/models.catalog"; PG="$T/pages9"; mkdir -p "$PG"
+printf '%s\n' '# Last-Updated: 2026-01-01' '16|qwen3.6:9b|6|dense|daily|yes|x' '24|devstral-small-2:24b|15|dense|coding|yes|x' '4|nomic-embed-text:v1|0.3|dense|light|yes|x' > "$c"
+for x in 27b 35b-a3b 122b; do printf '<a href="/library/qwen3.6:%s">\n' "$x"; done > "$PG/qwen3.6.tags.html"
+printf '<span class="inline-flex bg-indigo-50 px-2">vision</span><span class="inline-flex bg-indigo-50 px-2">tools</span><span class="inline-flex bg-indigo-50 px-2">thinking</span>\n' > "$PG/qwen3.6.html"
+printf '<span class="hidden sm:block">arch</span><span class="text-neutral-400">qwen35</span>\n' > "$PG/qwen3.6:27b.html"
+printf '<span class="hidden sm:block">arch</span><span class="text-neutral-400">qwen35moe</span>\n' > "$PG/qwen3.6:122b.html"
+printf '<a href="/library/devstral-small-2:123b">\n' > "$PG/devstral-small-2.tags.html"
+printf '<span class="bg-indigo-50">vision</span>\n' > "$PG/devstral-small-2.html"
+printf '<span class="bg-indigo-50">embedding</span>\n' > "$PG/nomic-embed-text.html"
+printf '<a href="/library/nomic-embed-text:v2">\n' > "$PG/nomic-embed-text.tags.html"
+export FAKE_PAGES="$PG"; unset FAKE_ALIAS
+export FAKE_LIVE="llama3.3:70b qwen3.6:9b devstral-small-2:24b qwen3.6:27b qwen3.6:35b-a3b qwen3.6:122b devstral-small-2:123b nomic-embed-text:v1 nomic-embed-text:v2"
+export FAKE_SIZES="qwen3.6:27b=17769076433 qwen3.6:122b=80999999500"
+out="$(refresh "$R" --refresh-catalog)"; p="$c.proposed"; D="$(date +%Y-%m-%d)"
+for line in \
+  "# REVIEW: 32|qwen3.6:27b|17.8|dense|daily|yes|Auto-added $D by --refresh-catalog (arch qwen35; vision, tools, thinking). Edit freely." \
+  "# REVIEW: 32|qwen3.6:27b|17.8|dense|vision|yes|Auto-added $D by --refresh-catalog (arch qwen35; vision, tools, thinking). Edit freely." \
+  "# REVIEW: 32|qwen3.6:27b|17.8|dense|reasoning|yes|Auto-added $D by --refresh-catalog (arch qwen35; vision, tools, thinking). Edit freely." \
+  "# REVIEW: 4|qwen3.6:35b-a3b|1.1|moe|daily|yes|Auto-added $D by --refresh-catalog (arch from tag; vision, tools, thinking). Edit freely." \
+  "# REVIEW: 128|qwen3.6:122b|81.0|moe|daily|yes|Auto-added $D by --refresh-catalog (arch qwen35moe; vision, tools, thinking). Edit freely." \
+  "# REVIEW: 4|devstral-small-2:123b|1.1|dense|coding|yes|Auto-added $D by --refresh-catalog (arch unknown; vision). Edit freely."; do
+  LINE="$line"; check 'grep -qxF -- "$LINE" "$p"' "row: ${line:10:60}"
+done
+check '[ "$(grep -c "devstral-small-2:123b" "$p")" -eq 1 ]' "coder model gets the coding role only"
+check '! grep -q "nomic-embed-text:v2" "$p"' "embedding family not suggested"
+expect 'nomic-embed-text: embedding models, skipped'
+check '! grep -qE "^[0-9]+\|qwen3\.6:(27b|35b-a3b|122b)\|" "$p"' "nothing live without --accept-new"
+
+label="refresh 1.3.0: --accept-new adds own-family models live; discover finds stay comments"
+R="$T/refresh10"; mkdir -p "$R"; c="$R/models.catalog"; PG="$T/pages10"; mkdir -p "$PG"
+printf '%s\n' '# Last-Updated: 2026-01-01' '# Catalogue-Generation: 3.4.0' '16|qwen3.6:9b|6.6|dense|daily|yes|x' \
+  '# REVIEW: REVIEW|qwen3.6:27b|REVIEW|REVIEW|REVIEW|yes|old all-REVIEW form' \
+  '# REVIEW: REVIEW|qwen3.6:gone|REVIEW|REVIEW|REVIEW|yes|no longer published' > "$c"
+for x in 27b 70b; do printf '<a href="/library/qwen3.6:%s">\n' "$x"; done > "$PG/qwen3.6.tags.html"
+printf '<span class="bg-indigo-50">thinking</span>\n' > "$PG/qwen3.6.html"
+printf '<a href="/library/flashy-next">\n<a href="/library/embedfam">\n' > "$PG/newest.html"
+printf '<a href="/library/flashy-next:125b-a6b-q4_K_M">\n' > "$PG/flashy-next.tags.html"
+printf '<a href="/library/embedfam:1b">\n' > "$PG/embedfam.tags.html"
+printf '<span class="bg-indigo-50">embedding</span>\n' > "$PG/embedfam.html"
+export FAKE_PAGES="$PG" FAKE_NOSIZE="qwen3.6:70b"
+export FAKE_LIVE="llama3.3:70b qwen3.6:9b qwen3.6:27b qwen3.6:70b flashy-next:125b-a6b-q4_K_M embedfam:1b"
+export FAKE_SIZES="qwen3.6:27b=17769076433 flashy-next:125b-a6b-q4_K_M=120058267927"
+out="$(refresh "$R" --refresh-catalog --discover --accept-new)"; p="$c.proposed"; D="$(date +%Y-%m-%d)"
+check 'grep -qxF "# --- Added by --accept-new on $D: generated rows, edit freely ---" "$p"' "accept header"
+check 'grep -qxF "32|qwen3.6:27b|17.8|dense|daily|yes|Auto-added $D by --refresh-catalog (arch unknown; thinking). Edit freely." "$p"' "daily row live"
+check 'grep -qxF "32|qwen3.6:27b|17.8|dense|reasoning|yes|Auto-added $D by --refresh-catalog (arch unknown; thinking). Edit freely." "$p"' "reasoning row live"
+check '! grep -q "^# REVIEW: [^|]*|qwen3\.6:27b|" "$p"' "pending line for an accepted tag removed"
+check 'grep -q "^# REVIEW: REVIEW|qwen3\.6:gone|" "$p"' "a pending tag that failed vetting keeps its comment"
+check 'grep -q "^# REVIEW: REVIEW|qwen3\.6:70b|REVIEW|" "$p"' "a row with unknown SIZE stays a comment"
+check '! grep -q "^[0-9]*|qwen3\.6:70b|" "$p"' "unknown-size row not live"
+check 'grep -q "^# REVIEW: 192|flashy-next:125b-a6b-q4_K_M|" "$p"' "discover find stays a comment"
+check '! grep -q "^[0-9]*|flashy-next" "$p"' "discover find not live"
+check '! grep -q embedfam "$p"' "embedding family skipped"
+out="$(printf 'y\n' | refresh "$R" --refresh-catalog-apply --accept-new)"
+check 'grep -q "^32|qwen3\.6:27b|17\.8|dense|daily|" "$c"' "apply adds the live row"
+# A 24 GB NVIDIA card sizes the picks (a CPU's dense cap would rule out 17.8 GB).
+out="$(FAKE_NVSMI="NVIDIA GeForce RTX 4090, 24564" LLMSTACK_ROOT="$(hw nv24)" LLMSTACK_CONFIG_DIR="$R" PATH="$T/bin:$PATH" "$S" --recommend 2>&1)"
+expect 'daily: +qwen3\.6:27b'; expect 'reasoning: +qwen3\.6:27b'
+unset FAKE_NOSIZE FAKE_SIZES FAKE_LIVE FAKE_PAGES
+
+label="refresh 1.3.0: the MIN_RAM rule reproduces every built-in row; --accept-new needs a refresh mode"
+run --recommend cpu64; F="$T/minram.sh"
+{ grep -E '^(MIN_RAM_FIT_PCT|MIN_RAM_CLASSES)=' "$S"; sed -n '/^_min_ram_for() {/,/^}/p' "$S"; } > "$F"
+# shellcheck disable=SC1090
+. "$F"
+while IFS='|' read -r m tag s _; do
+  case "$m" in ''|'#'*) continue ;; esac
+  GOT="$(_min_ram_for "$s")"; WANT="$m"; check '[ "$GOT" = "$WANT" ]' "$tag $s GB -> $m (rule gave $GOT)"
+done < "$CFG/models.catalog"
+check '[ "$(_min_ram_for REVIEW)" = REVIEW ] && [ "$(_min_ram_for 400)" = REVIEW ]' "MIN_RAM edge cases"
+run --recommend cpu64 --accept-new
+check "[ $RC -eq 1 ]" "--accept-new outside refresh exits 1"; expect 'accept-new works only with --refresh-catalog'
 
 label="refresh 1.2.0: --discover reads the newest families, no :latest needed, limit 60"
 R="$T/refresh7"; mkdir -p "$R"; c="$R/models.catalog"; PG="$T/pages7"; mkdir -p "$PG"
@@ -692,7 +771,7 @@ export FAKE_SIZES="flashy-next:125b-a6b-q4_K_M=120058267927"; unset FAKE_ALIAS
 out="$(refresh "$R" --refresh-catalog)"
 check '! grep -q flashy-next "$c.proposed"' "no discovery without --discover"
 out="$(refresh "$R" --refresh-catalog --discover)"
-check 'grep -qF "# REVIEW: REVIEW|flashy-next:125b-a6b-q4_K_M|120.1|moe|" "$c.proposed"' "family without :latest suggested"
+check 'grep -qF "# REVIEW: 192|flashy-next:125b-a6b-q4_K_M|120.1|moe|daily|" "$c.proposed"' "family without :latest suggested"
 expect 'scanning the 60 newest library families'
 expect 'nopage: tags page unavailable'
 check '! grep -q fam70 "$c.proposed"' "stops at DISCOVER_NEWEST"
@@ -713,7 +792,7 @@ mkdir -p "$T/pend1"; cp "$PC" "$T/pend1/models.catalog"
 out="$(LLMSTACK_ROOT="$(hw cpu64)" LLMSTACK_CONFIG_DIR="$T/pend1" PATH="$T/bin:$PATH" "$S" --recommend 2>&1)"
 expect '^4 suggested model\(s\) in the catalogue await review \(# REVIEW: lines\)\. They are never picked until reviewed\.$'
 expect '^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\), qwen3\.5:9b-x \(6\.6 GB\)$'
-expect "delete the leading \"# REVIEW: \" in $T/pend1/models\.catalog\.$"
+expect "To adopt them: run llmstack-ubuntu\.sh --refresh-catalog-apply --accept-new, or delete the leading \"# REVIEW: \" from a row in $T/pend1/models\.catalog\.$"
 out="$(LLMSTACK_ROOT="$(hw vm7)" LLMSTACK_CONFIG_DIR="$T/pend1" PATH="$T/bin:$PATH" "$S" --recommend 2>&1)"
 expect '^4 suggested model'; reject 'Would fit this machine'
 clear_fakes; export FAKE_LIVE="llama3.3:70b"
