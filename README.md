@@ -122,7 +122,7 @@ If you run it on real GPU hardware or on 26.04, an issue with the output of `--r
 | `--ollama-version X.Y.Z` | Install this Ollama release instead of the latest. |
 | `--nvidia-driver install\|skip` | Answer the NVIDIA driver question without a prompt. |
 | `--yes` | Answer the install's own "go ahead?" question. Never answers removal, driver or uninstall questions. |
-| `--discover` | With the refresh modes: also scan the 60 newest families in the Ollama library (about 1-2 minutes, progress shown). |
+| `--discover` | With the refresh modes: also scan the 60 newest families in the Ollama library (can take a few minutes; progress shown). |
 
 Settings are stored in `/etc/llmstack/config`. A later run reads them, and flags override them.
 

@@ -657,6 +657,27 @@ out="$(refresh "$R" --refresh-catalog)"
 check 'grep -qF "# REVIEW: REVIEW|qwen3.6:125b-a6b-q4_K_M|120.1|moe|" "$p"' "builds-only family yields q4_K_M, ARCH moe"
 check '! grep -qF "qwen3.6:125b-a6b-bf16" "$p"' "other builds not suggested"
 
+# Independent review, 2026-11-28: an alias of a PENDING suggestion was
+# suggested again on the next refresh. A latest-only page is not unavailable.
+label="refresh 1.2.0: later runs skip aliases of pending suggestions; latest-only page"
+R="$T/refresh8"; mkdir -p "$R"; c="$R/models.catalog"; PG="$T/pages8"; mkdir -p "$PG"
+printf '%s\n' '# Last-Updated: 2026-01-01' '4|granite4.2:3b|2.2|dense|light|yes|light' '16|qwen3.6:9b|6|dense|daily|yes|x' > "$c"
+for x in 35b 35b-a3b 26b-a4b-it-qat latest; do printf '<a href="/library/qwen3.6:%s">\n' "$x"; done > "$PG/qwen3.6.tags.html"
+printf '<a href="/library/granite4.2:latest">\n' > "$PG/granite4.2.tags.html"
+export FAKE_PAGES="$PG" FAKE_ALIAS="qwen3.6:35b=qwen3.6:35b-a3b"; unset FAKE_SIZES
+export FAKE_LIVE="llama3.3:70b granite4.2:3b granite4.2:8b qwen3.6:9b qwen3.6:35b qwen3.6:35b-a3b qwen3.6:26b-a4b-it-qat"
+out="$(refresh "$R" --refresh-catalog)"; p="$c.proposed"
+check 'grep -qF "# REVIEW: REVIEW|qwen3.6:35b-a3b|1.1|moe|" "$p"' "new 35b-a3b-style tag suggested as moe"
+check 'grep -qF "# REVIEW: REVIEW|qwen3.6:26b-a4b-it-qat|1.1|moe|" "$p"' "it-qat tag kept"
+check '! grep -qF "qwen3.6:35b|" "$p"' "alias of a kept candidate skipped"
+expect 'granite4\.2: 0 new candidate\(s\)'; reject 'Tags page unavailable for granite4\.2'
+check '! grep -qF "granite4.2:8b" "$p"' "no size-probe fallback for a latest-only page"
+mv "$p" "$c"; out="$(refresh "$R" --refresh-catalog)"
+check '! grep -qF "qwen3.6:35b|" "$c.proposed"' "alias of a pending suggestion skipped"
+check '[ "$(grep -c "qwen3.6:35b-a3b|" "$c.proposed")" -eq 1 ]' "pending suggestion not duplicated"
+expect 'qwen3\.6: 0 new candidate\(s\)'
+unset FAKE_ALIAS
+
 label="refresh 1.2.0: --discover reads the newest families, no :latest needed, limit 60"
 R="$T/refresh7"; mkdir -p "$R"; c="$R/models.catalog"; PG="$T/pages7"; mkdir -p "$PG"
 printf '%s\n' '# Last-Updated: 2026-01-01' '32|qwen3.6:35b-a3b|23|moe|daily|yes|kept' > "$c"
@@ -686,18 +707,19 @@ out="$(LLMSTACK_ROOT="$(hw cpu64)" LLMSTACK_CONFIG_DIR="$T/pend0" PATH="$T/bin:$
 reject 'await review'
 printf '%s\n' '# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|x' \
   '# REVIEW: REVIEW|qwen3.8-flash-next:125b-a6b-q4_K_M|120.1|moe|REVIEW|yes|x' \
-  '# REVIEW: REVIEW|granite4.2:8b|REVIEW|REVIEW|REVIEW|yes|x' >> "$PC"
+  '# REVIEW: REVIEW|granite4.2:8b|REVIEW|REVIEW|REVIEW|yes|x' \
+  '# REVIEW: REVIEW|qwen3.5:9b-x|6.6|REVIEW|REVIEW|yes|x' >> "$PC"
 mkdir -p "$T/pend1"; cp "$PC" "$T/pend1/models.catalog"
 out="$(LLMSTACK_ROOT="$(hw cpu64)" LLMSTACK_CONFIG_DIR="$T/pend1" PATH="$T/bin:$PATH" "$S" --recommend 2>&1)"
-expect '^3 suggested model\(s\) in the catalogue await review \(# REVIEW: lines\)\. They are never picked until reviewed\.$'
-expect '^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\)$'
+expect '^4 suggested model\(s\) in the catalogue await review \(# REVIEW: lines\)\. They are never picked until reviewed\.$'
+expect '^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\), qwen3\.5:9b-x \(6\.6 GB\)$'
 expect "delete the leading \"# REVIEW: \" in $T/pend1/models\.catalog\.$"
 out="$(LLMSTACK_ROOT="$(hw vm7)" LLMSTACK_CONFIG_DIR="$T/pend1" PATH="$T/bin:$PATH" "$S" --recommend 2>&1)"
-expect '^3 suggested model'; reject 'Would fit this machine'
+expect '^4 suggested model'; reject 'Would fit this machine'
 clear_fakes; export FAKE_LIVE="llama3.3:70b"
 sync 'n n n n n n n n' "$PC"
 check "[ $SYNC_RC -eq 0 ]" "sync exits 0"
-expect '^3 suggested model'; expect '^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\)$'
+expect '^4 suggested model'; expect '^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\), qwen3\.5:9b-x \(6\.6 GB\)$'
 clear_fakes
 label="pending suggestions: reported when nothing in the catalogue fits"
 printf '%s\n' '# Last-Updated: 2026-01-01' '# Catalogue-Generation: 3.4.0' '256|huge:400b|300|dense|daily|yes|x' \
