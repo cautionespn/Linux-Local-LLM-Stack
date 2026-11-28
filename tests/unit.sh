@@ -689,7 +689,7 @@ printf '%s\n' '# Last-Updated: 2026-01-01' '16|qwen3.6:9b|6|dense|daily|yes|x' '
 for x in 27b 35b-a3b 122b; do printf '<a href="/library/qwen3.6:%s">\n' "$x"; done > "$PG/qwen3.6.tags.html"
 printf '<span class="inline-flex bg-indigo-50 px-2">vision</span><span class="inline-flex bg-indigo-50 px-2">tools</span><span class="inline-flex bg-indigo-50 px-2">thinking</span>\n' > "$PG/qwen3.6.html"
 printf '<span class="hidden sm:block">arch</span><span class="text-neutral-400">qwen35</span>\n' > "$PG/qwen3.6:27b.html"
-printf '<span class="hidden sm:block">arch</span><span class="text-neutral-400">qwen35moe</span>\n' > "$PG/qwen3.6:122b.html"
+printf '<span class="hidden sm:block">arch</span>\n<span class="text-neutral-400">\n    qwen35moe\n  </span>\n' > "$PG/qwen3.6:122b.html"
 printf '<a href="/library/devstral-small-2:123b">\n' > "$PG/devstral-small-2.tags.html"
 printf '<span class="bg-indigo-50">vision</span>\n' > "$PG/devstral-small-2.html"
 printf '<span class="bg-indigo-50">embedding</span>\n' > "$PG/nomic-embed-text.html"
