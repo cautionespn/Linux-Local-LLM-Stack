@@ -105,7 +105,7 @@ If you run it on real GPU hardware or on 26.04, an issue with the output of `--r
 | `--update` | Back up Open WebUI data, update Ollama, Open WebUI and SearXNG, then check the catalogue. |
 | `--uninstall` | Guided teardown. Asks before removing each piece. |
 | `--check-models` | Check every catalogue tag against the Ollama registry and correct the VERIFIED column. |
-| `--refresh-catalog` | Write `models.catalog.proposed` for review. Never touches the live catalogue. Add `--discover` to look for new model families. |
+| `--refresh-catalog` | Write `models.catalog.proposed` for review. Never touches the live catalogue. Suggestions are the other models your families publish, read from their ollama.com tags pages. Add `--discover` to also scan the 60 newest library families. |
 | `--refresh-catalog-apply` | As above, then apply the proposal after a backup and confirmation. |
 | `--version`, `--help` | |
 
@@ -122,7 +122,7 @@ If you run it on real GPU hardware or on 26.04, an issue with the output of `--r
 | `--ollama-version X.Y.Z` | Install this Ollama release instead of the latest. |
 | `--nvidia-driver install\|skip` | Answer the NVIDIA driver question without a prompt. |
 | `--yes` | Answer the install's own "go ahead?" question. Never answers removal, driver or uninstall questions. |
-| `--discover` | With the refresh modes: scan the Ollama library for new families. |
+| `--discover` | With the refresh modes: also scan the 60 newest families in the Ollama library (about 1-2 minutes, progress shown). |
 
 Settings are stored in `/etc/llmstack/config`. A later run reads them, and flags override them.
 
@@ -201,7 +201,10 @@ Picks come from `/etc/llmstack/models.catalog`, a plain text file you can edit:
 Keeping it current:
 
 - `--check-models` probes every tag and fixes the VERIFIED column.
-- `--refresh-catalog` writes a proposal beside the live file: dead tags commented out in place, newer variants in your families suggested as `# REVIEW:` comments you fill in. `--refresh-catalog-apply` applies it after showing the diff and asking. Only a confirmed apply sets `Last-Updated`.
+- `--refresh-catalog` writes a proposal beside the live file: dead tags commented out in place, and the other models your families publish suggested as `# REVIEW:` comments you fill in. `--refresh-catalog-apply` applies it after showing the diff and asking. Only a confirmed apply sets `Last-Updated`.
+  - The registry can't list a family's tags, so suggestions come from each family's tags page on ollama.com, one per model: `latest` and builds such as `-q4_K_M` or `-bf16` are left out, and a tag that serves the same model as one you have is skipped. A family whose page can't be read falls back to probing common sizes, and the run says so.
+  - Suggestions arrive with SIZE (from the registry manifest, rounded up) and, for tags such as `35b-a3b`, ARCH `moe` filled in. MIN_RAM, ROLE and NOTES stay `REVIEW`, so nothing is recommended until you finish the row.
+  - `--recommend` and `--sync-models` say how many suggestions are waiting and which would fit this machine.
 - Every registry check is fail-soft: offline, nothing changes and nothing fails.
 
 The catalogue is root-owned, so changes to it go through sudo. `--recommend` run without sudo rights uses the built-in catalogue if the file doesn't exist yet.
@@ -359,6 +362,13 @@ shellcheck -x llmstack-ubuntu.sh tests/unit.sh
 `PROMPT.md` is the specification the script is built to. CI (`.github/workflows/ci.yml`) runs lint, the unit tests on 24.04 and in a 26.04 container, and real installs on amd64 and arm64 runners.
 
 ## Changelog
+
+### v1.2.0
+- **Catalogue refresh finds the models that actually exist.** `--refresh-catalog` used to guess tags from a fixed list of sizes, so it never saw sizes like `35b` or `122b`, and `--discover` kept only families with a `:latest` tag, which hid families such as `qwen3.8-flash-next`. It now reads each family's tags page on ollama.com (the registry has no tag list) and keeps one tag per model, skipping builds and aliases. Suggestions come with SIZE, and ARCH for MoE tags, filled in, but stay commented out until you review them. A family whose page can't be read falls back to the old size probes.
+- **`--discover` works and scans the 60 newest families.** It never took effect before: the mode passed `yes` and the refresh code checked for `discover`. It now reads `ollama.com/library?sort=newest`, with a progress line per family.
+- **Suggestions are no longer silent.** `--recommend` and `--sync-models` say how many `# REVIEW:` suggestions are waiting and which would fit this machine. The same change as MacOS-Local-LLM-Stack 3.8.0.
+- **Verified:** stub-tested in the unit tests against a stub registry and stub ollama.com pages, with the same cases as macOS; real pages and manifests were checked from a Mac on 2026-11-28. **Not verified:** a real refresh on an Ubuntu host with this version.
+- **`PROMPT.md`** updated from the maintainer's spec.
 
 ### v1.1.0
 - **`--sync-models` resumes a cut-off download by itself.** When a pull fails and the registry still has the tag, the script measures what Ollama has saved, pauses 10 seconds and pulls again, printing how much the last attempt kept. It carries on while attempts keep saving more and gives up after 3 in a row that save nothing, or after 10 in all if Ollama's progress files can't be read. Those files belong to the `ollama` user, so a normal user's run reads them with `sudo -n`, which never prompts. Ctrl-C still stops everything with nothing removed. The same change as MacOS-Local-LLM-Stack 3.7.0, found on a work laptop whose security software reset a 23 GB download after 5.9 GB.

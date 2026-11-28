@@ -116,15 +116,38 @@ case "$1" in
     esac ;;
 esac
 EOF
-# Registry impersonator: 200 for tags in FAKE_LIVE (or any tag when FAKE_LIVE
-# is "*"), 404 otherwise; manifests fetched into a file are "manifest:<tag>:v1".
+# Registry and ollama.com impersonator: 200 for tags in FAKE_LIVE (or any tag
+# when FAKE_LIVE is "*"), 404 otherwise; manifests fetched into a file are
+# "manifest:<tag>:v1", except the refresh's status-reporting fetch (-w),
+# which gets a JSON body with sizes (FAKE_SIZES "tag=bytes") and aliases
+# (FAKE_ALIAS "a=b" serves b's manifest for a). ollama.com tags pages and
+# library?sort=newest come from files in FAKE_PAGES.
 cat > "$T/fakecurl/curl" <<'EOF'
 #!/bin/bash
-url=""; out=""; prev=""
-for a in "$@"; do case "$a" in http*) url="$a" ;; esac; [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
+url=""; out=""; prev=""; wfmt=""
+for a in "$@"; do case "$a" in http*) url="$a" ;; esac; [ "$prev" = "-o" ] && out="$a"; [ "$prev" = "-w" ] && wfmt="$a"; prev="$a"; done
 [ -z "${FAKE_REG_DOWN:-}" ] || exit 7
+case "$url" in
+  https://ollama.com/library*)
+    case "$url" in
+      *'?sort=newest') f="${FAKE_PAGES:-/nonexistent}/newest.html" ;;
+      */tags) nm="${url#*/library/}"; f="${FAKE_PAGES:-/nonexistent}/${nm%/tags}.tags.html" ;;
+      *) f=/nonexistent ;;
+    esac
+    [ -f "$f" ] || exit 22
+    cat "$f"; exit 0 ;;
+esac
 if [ -n "$out" ] && [ "$out" != "/dev/null" ]; then
   t="${url#*/v2/library/}"; tag="${t%%/manifests/*}:${t##*/manifests/}"
+  if [ -n "$wfmt" ]; then
+    if [ "${FAKE_LIVE:-*}" != "*" ]; then
+      case " ${FAKE_LIVE:-} " in *" $tag "*) ;; *) printf '404 page not found' > "$out"; printf '404'; exit 0 ;; esac
+    fi
+    canon="$tag"; for a in ${FAKE_ALIAS:-}; do [ "${a%%=*}" = "$tag" ] && canon="${a#*=}"; done
+    size=1000000000; for s in ${FAKE_SIZES:-}; do [ "${s%%=*}" = "$canon" ] && size="${s#*=}"; done
+    printf '{"m":"%s","config":{"size":500},"layers":[{"size":%s}]}' "$canon" "$size" > "$out"
+    printf '200'; exit 0
+  fi
   printf 'manifest:%s:v1' "$tag" > "$out"; exit 0
 fi
 case "$url" in
@@ -600,6 +623,89 @@ out="$(refresh "$R" --check-models)"
 check 'grep -qx "32|qwen3.6:35b-a3b|23|moe|daily|yes|x" "$c"' "live tag marked yes"
 check 'grep -qx "8|gone:1b|1|dense|daily|no|y" "$c"' "dead tag marked no"
 unset FAKE_LIVE
+
+# 1.2.0: candidates come from each family's ollama.com tags page, one per
+# model; --discover scans library?sort=newest without a :latest rule.
+label="refresh 1.2.0: tags page, one per model, aliases, SIZE and ARCH"
+R="$T/refresh6"; mkdir -p "$R"; c="$R/models.catalog"; PG="$T/pages6"; mkdir -p "$PG"
+printf '%s\n' '# Last-Updated: 2026-01-01' '# Catalogue-Generation: 3.4.0' \
+  '# --- Daily ---' '32|qwen3.6:35b-a3b|23|moe|daily|yes|kept' \
+  '# --- Light ---' '4|granite4.2:3b|2.2|dense|light|yes|light' \
+  '# REVIEW: REVIEW|granite4.2:8b|REVIEW|REVIEW|REVIEW|yes|old all-REVIEW form' > "$c"
+for x in 27b 27b-q4_K_M 27b-coding-mtp-q4_K_M 35b 35b-a3b 35b-a3b-bf16 35b-a3b-mlx-bf16 122b latest; do
+  printf '<a href="/library/qwen3.6:%s" class="t">%s</a>\n' "$x" "$x"
+done > "$PG/qwen3.6.tags.html"
+export FAKE_PAGES="$PG"
+export FAKE_LIVE="llama3.3:70b qwen3.6:35b-a3b granite4.2:3b qwen3.6:27b qwen3.6:27b-q4_K_M qwen3.6:35b qwen3.6:35b-a3b-bf16 qwen3.6:122b granite4.2:8b granite4.2:30b"
+export FAKE_ALIAS="qwen3.6:35b=qwen3.6:35b-a3b"
+export FAKE_SIZES="qwen3.6:27b=17769076433 qwen3.6:35b-a3b=22621313881 qwen3.6:122b=80999999500"
+out="$(refresh "$R" --refresh-catalog)"; p="$c.proposed"
+check 'grep -qF "# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|Confirmed in the registry. Set MIN_RAM, ROLE and NOTES; check SIZE and ARCH." "$p"' "27b suggested with SIZE rounded up"
+check 'grep -qF "# REVIEW: REVIEW|qwen3.6:122b|81.0|REVIEW|" "$p"' "122b suggested (not in the old size list)"
+check 'grep -qF "# REVIEW: REVIEW|granite4.2:30b|1.1|REVIEW|" "$p"' "size-probe fallback finds granite4.2:30b"
+check '! grep -qF "qwen3.6:35b|" "$p"' "alias of a catalogue tag skipped"
+check '! grep -qE "qwen3\.6:(latest|27b-q4_K_M|35b-a3b-bf16)|mtp|mlx" "$p"' "latest and build tags dropped"
+check '[ "$(grep -c "granite4.2:8b" "$p")" -eq 1 ]' "old-form suggestion not repeated"
+check '! grep -qE "^REVIEW\|" "$p"' "no unreviewed live row"
+expect 'qwen3\.6: 2 new candidate\(s\)'
+expect 'Tags page unavailable for granite4\.2; probed common sizes instead\.'
+printf '%s\n' 125b-a6b-bf16 125b-a6b-mlx-bf16 125b-a6b-nvfp4 125b-a6b-q4_K_M 125b-a6b-q8_0 125b-mlx \
+  | sed 's#.*#<a href="/library/qwen3.6:&">#' > "$PG/qwen3.6.tags.html"
+export FAKE_LIVE="llama3.3:70b qwen3.6:35b-a3b granite4.2:3b qwen3.6:125b-a6b-q4_K_M qwen3.6:125b-a6b-bf16"
+export FAKE_SIZES="qwen3.6:125b-a6b-q4_K_M=120058267927"
+out="$(refresh "$R" --refresh-catalog)"
+check 'grep -qF "# REVIEW: REVIEW|qwen3.6:125b-a6b-q4_K_M|120.1|moe|" "$p"' "builds-only family yields q4_K_M, ARCH moe"
+check '! grep -qF "qwen3.6:125b-a6b-bf16" "$p"' "other builds not suggested"
+
+label="refresh 1.2.0: --discover reads the newest families, no :latest needed, limit 60"
+R="$T/refresh7"; mkdir -p "$R"; c="$R/models.catalog"; PG="$T/pages7"; mkdir -p "$PG"
+printf '%s\n' '# Last-Updated: 2026-01-01' '32|qwen3.6:35b-a3b|23|moe|daily|yes|kept' > "$c"
+printf '<a href="/library/qwen3.6:35b-a3b">\n' > "$PG/qwen3.6.tags.html"
+{ echo '<a href="/library/qwen3.6">'; echo '<a href="/library/flashy-next">'; echo '<a href="/library/flashy-next">'
+  echo '<a href="/library/nopage">'
+  for i in $(seq -w 1 70); do echo "<a href=\"/library/fam$i\">"; done; } > "$PG/newest.html"
+printf '<a href="/library/flashy-next:125b-a6b-q4_K_M">\n<a href="/library/flashy-next:125b-mlx">\n' > "$PG/flashy-next.tags.html"
+printf '<a href="/library/fam70:7b">\n' > "$PG/fam70.tags.html"
+export FAKE_PAGES="$PG" FAKE_LIVE="llama3.3:70b qwen3.6:35b-a3b flashy-next:125b-a6b-q4_K_M fam70:7b"
+export FAKE_SIZES="flashy-next:125b-a6b-q4_K_M=120058267927"; unset FAKE_ALIAS
+out="$(refresh "$R" --refresh-catalog)"
+check '! grep -q flashy-next "$c.proposed"' "no discovery without --discover"
+out="$(refresh "$R" --refresh-catalog --discover)"
+check 'grep -qF "# REVIEW: REVIEW|flashy-next:125b-a6b-q4_K_M|120.1|moe|" "$c.proposed"' "family without :latest suggested"
+expect 'scanning the 60 newest library families'
+expect 'nopage: tags page unavailable'
+check '! grep -q fam70 "$c.proposed"' "stops at DISCOVER_NEWEST"
+rm -f "$PG/newest.html"; out="$(refresh "$R" --refresh-catalog --discover)"
+expect 'Could not fetch the library index; skipping discovery\.'
+unset FAKE_LIVE FAKE_PAGES FAKE_SIZES
+
+label="pending suggestions: --recommend and --sync-models report them"
+run --recommend cpu64; PC="$T/pending.catalog"; cp "$CFG/models.catalog" "$PC"
+mkdir -p "$T/pend0"; cp "$PC" "$T/pend0/models.catalog"
+out="$(LLMSTACK_ROOT="$(hw cpu64)" LLMSTACK_CONFIG_DIR="$T/pend0" PATH="$T/bin:$PATH" "$S" --recommend 2>&1)"
+reject 'await review'
+printf '%s\n' '# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|x' \
+  '# REVIEW: REVIEW|qwen3.8-flash-next:125b-a6b-q4_K_M|120.1|moe|REVIEW|yes|x' \
+  '# REVIEW: REVIEW|granite4.2:8b|REVIEW|REVIEW|REVIEW|yes|x' >> "$PC"
+mkdir -p "$T/pend1"; cp "$PC" "$T/pend1/models.catalog"
+out="$(LLMSTACK_ROOT="$(hw cpu64)" LLMSTACK_CONFIG_DIR="$T/pend1" PATH="$T/bin:$PATH" "$S" --recommend 2>&1)"
+expect '^3 suggested model\(s\) in the catalogue await review \(# REVIEW: lines\)\. They are never picked until reviewed\.$'
+expect '^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\)$'
+expect "delete the leading \"# REVIEW: \" in $T/pend1/models\.catalog\.$"
+out="$(LLMSTACK_ROOT="$(hw vm7)" LLMSTACK_CONFIG_DIR="$T/pend1" PATH="$T/bin:$PATH" "$S" --recommend 2>&1)"
+expect '^3 suggested model'; reject 'Would fit this machine'
+clear_fakes; export FAKE_LIVE="llama3.3:70b"
+sync 'n n n n n n n n' "$PC"
+check "[ $SYNC_RC -eq 0 ]" "sync exits 0"
+expect '^3 suggested model'; expect '^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\)$'
+clear_fakes
+label="pending suggestions: reported when nothing in the catalogue fits"
+printf '%s\n' '# Last-Updated: 2026-01-01' '# Catalogue-Generation: 3.4.0' '256|huge:400b|300|dense|daily|yes|x' \
+  '# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|x' > "$T/nofit.catalog"
+clear_fakes; sync 'n' "$T/nofit.catalog"
+check "[ $SYNC_RC -eq 0 ]" "sync exits 0"
+expect 'Nothing in the catalogue fits this machine'; expect '^1 suggested model'
+clear_fakes
 
 # ===========================================================================
 # Status
