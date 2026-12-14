@@ -727,7 +727,7 @@ _vet_candidates() {
     # the page must not be accepted beside it).
     local seed=""
     for rt in $rev_tags; do
-      printf '%s\n' "$tags_in" | sed "s#^#${fam}:#" | grep -qxF -- "$rt" || seed="${seed} ${rt}"
+      printf '%s\n' "$tags_in" | sed "s#^#${fam}:#" | grep -xF -- "$rt" >/dev/null || seed="${seed} ${rt}"
     done
     rev_tags="$seed"
   fi
@@ -741,14 +741,14 @@ _vet_candidates() {
   while IFS= read -r t; do
     [ -n "$t" ] || continue
     t="${fam}:${t}"
-    printf '%s\n' "$cat_tags" | grep -qxF -- "$t" && continue
+    printf '%s\n' "$cat_tags" | grep -xF -- "$t" >/dev/null && continue
     if [ "$revet" != "yes" ] && _is_suggested "$t"; then continue; fi
     mkey="$(_model_key "$t")"
-    [ -n "$mkey" ] && printf '%s\n' "$keys" | grep -qxF -- "$mkey" && continue
+    [ -n "$mkey" ] && printf '%s\n' "$keys" | grep -xF -- "$mkey" >/dev/null && continue
     code="$(_fetch_manifest "$t" "$mf")"
     [ "$code" = "200" ] || continue
     id="$(_sha256 "$mf" | cut -c1-12)"
-    printf '%s' "$ids" | grep -qxF -- "$id" && continue
+    printf '%s' "$ids" | grep -xF -- "$id" >/dev/null && continue
     ids="${ids}${id}"$'\n'
     keys="${keys}"$'\n'"${mkey}"
     size="$(_manifest_size_gb "$mf")"; [ -n "$size" ] || size="REVIEW"
@@ -794,7 +794,7 @@ _newest_families() {
     | grep -oE 'href="/library/[a-zA-Z0-9._-]+"' \
     | sed -E 's#href="/library/([^"]+)"#\1#' \
     | awk '!seen[$0]++' \
-    | while IFS= read -r f; do printf '%s\n' "$known" | grep -qxF -- "$f" || printf '%s\n' "$f"; done \
+    | while IFS= read -r f; do printf '%s\n' "$known" | grep -xF -- "$f" >/dev/null || printf '%s\n' "$f"; done \
     | head -n "$DISCOVER_NEWEST" || true
 }
 
@@ -1021,7 +1021,7 @@ build_catalog_proposal() {
     printf '%s\n' "$acc_hdr" >> "$tmp"
     while IFS='|' read -r src cmin ctag csize carch crole cver cnotes; do
       [ -n "$ctag" ] || continue
-      printf '%s\n' "$accepted" | grep -qxF -- "$ctag" || continue
+      printf '%s\n' "$accepted" | grep -xF -- "$ctag" >/dev/null || continue
       printf '%s|%s|%s|%s|%s|%s|%s\n' "$cmin" "$ctag" "$csize" "$carch" "$crole" "$cver" "$cnotes" >> "$tmp"
       accepted_rows=$((accepted_rows+1))
     done < "$cands"
@@ -1109,7 +1109,7 @@ adopt_suggestions() {
     _has_line "$seen" "$t" && continue
     seen="${seen}${t}"$'\n'; tags="${tags} ${t}"; n=$((n+1))
     why=""
-    if catalog_tags | grep -qxF -- "$t"; then why="already in the catalogue"
+    if catalog_tags | grep -xF -- "$t" >/dev/null; then why="already in the catalogue"
     elif ! _is_suggested "$t"; then why="not a pending suggestion"
     else
       why="$(_tag_refusal "$t")"
@@ -1396,14 +1396,14 @@ print_system_report() {
 _model_norm() { case "$1" in *:*) printf '%s' "$1" ;; *) printf '%s:latest' "$1" ;; esac; }
 
 # True if the newline-separated list $1 contains the exact line $2.
-_has_line() { printf '%s\n' "$1" | grep -qxF -- "$2"; }
+_has_line() { printf '%s\n' "$1" | grep -xF -- "$2" >/dev/null; }
 
 # True if `ollama show` lists an embedding capability. Fail-soft: an Ollama
 # without a Capabilities section simply reports false.
 _is_embedding_model() {
   ollama show "$1" 2>/dev/null \
     | awk 'tolower($0) ~ /capabilities/ { f = 1; next } f && /^[[:space:]]*$/ { f = 0 } f' \
-    | grep -qi 'embedding'
+    | grep -i 'embedding' >/dev/null
 }
 
 _sha256() { sha256sum "$1" | awk '{ print $1 }'; }
@@ -2056,7 +2056,7 @@ download() {  # url dest
   curl -fL "$progress" --max-time 3600 -o "$2" "$1"
 }
 
-has_gpu_vendor() { printf '%s' "$GPUS" | grep -q "^$1|"; }
+has_gpu_vendor() { printf '%s' "$GPUS" | grep "^$1|" >/dev/null; }
 
 install_ollama() {  # $1 = "force" to download even if installed
   local have q="" tmp
@@ -2611,8 +2611,8 @@ run_benchmark() {
     for role in daily reasoning coding vision light; do
       line="$(best_for_role "$role")"; [ -n "$line" ] || continue
       tag="$(field "$line" 2)"
-      printf '%s\n' "$listing" | grep -qxF "$tag" || continue
-      printf '%s\n' "$tags" | grep -qxF "$tag" || tags="${tags}${tag}"$'\n'
+      printf '%s\n' "$listing" | grep -xF "$tag" >/dev/null || continue
+      printf '%s\n' "$tags" | grep -xF "$tag" >/dev/null || tags="${tags}${tag}"$'\n'
     done
   fi
   if [ -z "$tags" ]; then
@@ -2862,7 +2862,7 @@ write_config
 install_commands
 
 if [ "$SKIP_MODEL" != "yes" ] && [ -n "$MODEL_TAG" ]; then
-  if ollama list 2>/dev/null | awk 'NR > 1 { print $1 }' | grep -qxF "$MODEL_TAG"; then
+  if ollama list 2>/dev/null | awk 'NR > 1 { print $1 }' | grep -xF "$MODEL_TAG" >/dev/null; then
     log "Model already present: $MODEL_TAG"
   else
     log "Pulling $MODEL_TAG. This is a large download and will take a while."
