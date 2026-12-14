@@ -1021,6 +1021,23 @@ expect '^  To adopt every one that would fit: run llmstack-ubuntu\.sh --adopt-fi
 expect 'Dense model cap'; reject 'bigdense'; reject 'unfilled:9b'
 out="$(LLMSTACK_ROOT="$(hw vm7)" LLMSTACK_CONFIG_DIR="$T/pend1" PATH="$T/bin:$PATH" "$S" --recommend 2>&1)"
 expect '^7 suggested model'; reject 'Would fit this machine'; reject 'adopt-fitting'
+# 1.5.1: with nothing fitting, the report says why and offers no adopt hint (deepthought, 2026-12-14).
+expect '^  None of them fits this machine: 4 are not filled in, 3 need more memory\.$'
+expect '^  Nothing to do: they stay in the catalogue as comments\.$'
+reject 'To adopt one'; reject 'accept-new'
+label="pending suggestions 1.5.1: none fits, every reason"
+mkdir -p "$T/pend3"; printf '%s\n' '# Last-Updated: 2026-01-01' '# Catalogue-Generation: 3.4.0' '4|granite4.2:3b|2.2|dense|light|yes|x' \
+  '# REVIEW: 128|nemotron-3.5-super:120b-a12b|90.2|moe|daily|yes|x' '# REVIEW: 128|nemotron-3.5-super:120b-a12b|90.2|moe|vision|yes|x' \
+  '# REVIEW: 192|qwen3.8-flash-next:125b-a6b-q4_K_M|120.1|moe|daily|yes|x' '# REVIEW: 64|overbudget:70b|60.0|moe|daily|yes|x' \
+  '# REVIEW: 64|densey:27b|17.8|dense|daily|yes|x' '# REVIEW: 128|granite4.2:3b|2.2|dense|daily|yes|x' \
+  '# REVIEW: 64|cloudy:1t-cloud|1.0|moe|daily|yes|x' '# REVIEW: 32|half:27b|17.8|moe|daily|yes|x' '# REVIEW: REVIEW|half:27b|17.8|moe|REVIEW|yes|x' > "$T/pend3/models.catalog"
+out="$(LLMSTACK_ROOT="$(hw cpu64)" LLMSTACK_CONFIG_DIR="$T/pend3" PATH="$T/bin:$PATH" "$S" --recommend 2>&1)"
+expect '^7 suggested model'
+expect "^  None of them fits this machine: 2 can't be adopted, 1 is not filled in, 2 need more memory, 1 is over the model budget, 1 is dense and over the dense cap\.$"
+reject 'To adopt'
+mkdir -p "$T/pend4"; printf '%s\n' '4|granite4.2:3b|2.2|dense|light|yes|x' '# REVIEW: 128|nemotron-3.5-super:120b-a12b|90.2|moe|daily|yes|x' > "$T/pend4/models.catalog"
+out="$(LLMSTACK_ROOT="$(hw cpu64)" LLMSTACK_CONFIG_DIR="$T/pend4" PATH="$T/bin:$PATH" "$S" --recommend 2>&1)"
+expect '^  None of them fits this machine: 1 needs more memory\.$'
 clear_fakes; export FAKE_LIVE="llama3.3:70b"
 sync 'n n n n n n n n' "$PC"
 check "[ $SYNC_RC -eq 0 ]" "sync exits 0"
@@ -1037,6 +1054,7 @@ printf '%s\n' '# Last-Updated: 2026-01-01' '# Catalogue-Generation: 3.4.0' '256|
 clear_fakes; sync 'n' "$T/nofit.catalog"
 check "[ $SYNC_RC -eq 0 ]" "sync exits 0"
 expect 'Nothing in the catalogue fits this machine'; expect '^1 suggested model'
+expect '^  None of them fits this machine: 1 is not filled in\.$'; reject 'To adopt one'
 clear_fakes
 
 # ===========================================================================
