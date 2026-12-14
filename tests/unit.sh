@@ -1035,6 +1035,13 @@ out="$(LLMSTACK_ROOT="$(hw cpu64)" LLMSTACK_CONFIG_DIR="$T/pend3" PATH="$T/bin:$
 expect '^7 suggested model'
 expect "^  None of them fits this machine: 2 can't be adopted, 1 is not filled in, 2 need more memory, 1 is over the model budget, 1 is dense and over the dense cap\.$"
 reject 'To adopt'
+# Independent review: refused before unfilled, budget before the dense cap, the first line decides, a build is refused.
+mkdir -p "$T/pend5"; printf '%s\n' '# Last-Updated: 2026-01-01' '# Catalogue-Generation: 3.4.0' '4|granite4.2:3b|2.2|dense|light|yes|x' \
+  '# REVIEW: REVIEW|granite4.2:3b|2.2|dense|REVIEW|yes|x' '# REVIEW: 128|x:9b-int8|5.0|moe|daily|yes|x' '# REVIEW: 64|bigd:60b|60.0|dense|daily|yes|x' \
+  '# REVIEW: 128|tworow:70b|50.0|moe|daily|yes|x' '# REVIEW: 64|tworow:70b|50.0|moe|vision|yes|x' '# REVIEW: 64|overb:70b|50.0|moe|daily|yes|x' > "$T/pend5/models.catalog"
+out="$(LLMSTACK_ROOT="$(hw cpu64)" LLMSTACK_CONFIG_DIR="$T/pend5" PATH="$T/bin:$PATH" "$S" --recommend 2>&1)"
+expect '^5 suggested model'
+expect "^  None of them fits this machine: 2 can't be adopted, 1 needs more memory, 2 are over the model budget\\.$"
 mkdir -p "$T/pend4"; printf '%s\n' '4|granite4.2:3b|2.2|dense|light|yes|x' '# REVIEW: 128|nemotron-3.5-super:120b-a12b|90.2|moe|daily|yes|x' > "$T/pend4/models.catalog"
 out="$(LLMSTACK_ROOT="$(hw cpu64)" LLMSTACK_CONFIG_DIR="$T/pend4" PATH="$T/bin:$PATH" "$S" --recommend 2>&1)"
 expect '^  None of them fits this machine: 1 needs more memory\.$'

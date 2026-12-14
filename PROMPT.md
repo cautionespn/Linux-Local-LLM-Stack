@@ -482,7 +482,7 @@ Roles are listed in the usual order; a role with no pick shows `(none)`, so `(no
   <k> of them are from families already in your catalogue: <script> --refresh-catalog-apply --accept-new adopts those.
 ```
 
-When none of them fits, the three lines after the count are replaced by:
+When none of them fits, the lines after the count are replaced by:
 
 ```
 <n> suggested model(s) in the catalogue await review (# REVIEW: lines). They are never picked until reviewed.
