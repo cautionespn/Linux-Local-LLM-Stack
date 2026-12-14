@@ -107,7 +107,8 @@ If you run it on real GPU hardware or on 26.04, an issue with the output of `--r
 | `--check-models` | Check every catalogue tag against the Ollama registry and correct the VERIFIED column. |
 | `--refresh-catalog` | Write `models.catalog.proposed` for review. Never touches the live catalogue. Suggestions are the other models your families publish, read from their ollama.com tags pages. Add `--discover` to also scan the 60 newest library families. |
 | `--refresh-catalog-apply` | As above, then apply the proposal after a backup and confirmation. Add `--accept-new` to add the new models of your own families as live rows. When nothing would change, it only offers to mark the catalogue as reviewed today. |
-| `--adopt TAG` | Make waiting suggestions live so they can be picked, by name (repeat it, or separate tags with commas). The way to adopt a model found by `--discover`. Shows the diff and asks; if any tag is unknown, already live, unsized, a cloud tag or a build, it changes nothing and exits 1. |
+| `--adopt TAG` | Make waiting suggestions live so they can be picked, by name (repeat it, or separate tags with commas). The way to adopt a model found by `--discover`. Shows the diff and asks; if any tag is unknown, already live, unsized, a cloud tag or a build, it changes nothing and exits 1. Prints which picks changed. |
+| `--adopt-fitting` | Adopt every waiting suggestion that could be picked on this machine (the "Would fit" list) in one step, after one diff and one question; prints which picks changed. |
 | `--version`, `--help` | |
 
 ## Options
@@ -366,6 +367,12 @@ shellcheck -x llmstack-ubuntu.sh tests/unit.sh
 `PROMPT.md` is the specification the script is built to. CI (`.github/workflows/ci.yml`) runs lint, the unit tests on 24.04 and in a 26.04 container, and real installs on amd64 and arm64 runners.
 
 ## Changelog
+
+### v1.5.0
+- **`--adopt-fitting`** adopts every waiting suggestion that could be picked on this machine in one confirmed step. Tags `--adopt` would refuse are left as they are.
+- **Both adopt modes print which picks changed**, role by role.
+- The waiting-suggestions message mentions `--adopt-fitting`, and "Would fit" leaves out cloud tags and builds.
+- **Verified:** unit tests with the same cases as MacOS-Local-LLM-Stack 3.11.0. **Not verified:** on a real Ubuntu host.
 
 ### v1.4.0
 - **Builds, cloud tags and duplicates no longer become picks.** `--refresh-catalog` now leaves out cloud tags and more quantization builds (`-int8`, `-int4`, `-iq4_NL`, `-it-qat`, `-f16`, `-fp8`), and skips another build of a model you already have. On a real 64 GB catalogue, 1.3.0-era `--accept-new` had added builds such as `qwen3.5:35b-a3b-int8`, which then outranked `qwen3.6:35b-a3b` on size alone.
