@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# llmstack-ubuntu.sh  v1.3.0
+# llmstack-ubuntu.sh  v1.4.0
 #
 # A self-contained, private LLM stack for Ubuntu 24.04 and 26.04.
 #
@@ -25,7 +25,7 @@ set -euo pipefail
 # Constants
 # ---------------------------------------------------------------------------
 SCRIPT_NAME="$(basename "$0")"
-SCRIPT_VERSION="1.3.0"
+SCRIPT_VERSION="1.4.0"
 CATALOG_DATE="2026-09-30"
 # Shared with the macOS and Windows repositories: the MacOS-Local-LLM-Stack
 # version in which the built-in catalogue rows last changed. Keep the three
@@ -440,6 +440,49 @@ DISCOVER_NEWEST=60
 MIN_RAM_FIT_PCT=72
 MIN_RAM_CLASSES="4 8 16 24 32 48 64 96 128 192 256 512"
 
+# The candidate rules, as awk functions shared by every awk program that
+# applies them (the tag filter, re-vetting, --adopt, single-tag checks).
+#  _hosted:   a "cloud" token: runs on ollama.com, not here; its 0.1 GB
+#             manifest "fits" anything (deepthought, 2026-12-14).
+#  _build:    a quantization/format token. int*, iq*, f16/f32/fp8/fp32 and
+#             qat were missing until 1.4.0, so qwen3.5:35b-a3b-int8 went
+#             live and outranked qwen3.6:35b-a3b on size alone.
+#  _isbuild:  a tag with a build token, except a lone final q4_K_M: the
+#             form the filter keeps for a family that publishes only
+#             builds. Re-vetting and --adopt use it, or they would drop
+#             what refresh adds.
+#  _key:      the model key: the tag without build tokens, "it" and
+#             "instruct". Two tags of a family with one key are two builds
+#             of one model, whatever their manifests say.
+#  _coding:   a coding model. Until 1.4.0 only coder/codestral/devstral
+#             counted, so qwen3.6:27b-coding got daily/vision/reasoning.
+# Every function takes a whole tag (family:tag) or just the part after the
+# colon; _fam needs the whole tag.
+_AWK_RULES='
+function _build(x) { x = tolower(x); return x ~ /^(q[0-9].*|iq[0-9].*|int[0-9].*|f16|f32|fp8|fp16|fp32|bf16|nvfp4|mxfp8|qat|mlx.*|mtp.*|dflash.*)$/ }
+function _tagpart(t) { sub(/^[^:]*:/, "", t); return t }
+function _fam(t) { sub(/:.*$/, "", t); return t }
+function _hosted(t,   n, i, a) { n = split(_tagpart(t), a, "-"); for (i = 1; i <= n; i++) if (tolower(a[i]) == "cloud") return 1; return 0 }
+function _isbuild(t,   n, i, a, nb) { n = split(_tagpart(t), a, "-"); nb = 0; for (i = 1; i <= n; i++) if (_build(a[i])) nb++
+  return nb > 1 || (nb == 1 && tolower(a[n]) != "q4_k_m") }
+function _key(t,   n, i, a, k, x) { n = split(_tagpart(t), a, "-"); k = ""
+  for (i = 1; i <= n; i++) { x = tolower(a[i]); if (_build(x) || x == "it" || x == "instruct") continue; k = k (k == "" ? "" : "-") x }
+  return k }
+function _coding(t,   s, n, i, a) { s = tolower(t); if (s ~ /coder|coding|devstral/) return 1
+  n = split(s, a, "[-:.]"); for (i = 1; i <= n; i++) if (a[i] ~ /^code/) return 1; return 0 }
+function _trimf(s) { gsub(/^[ \t\r]+|[ \t\r]+$/, "", s); return s }
+'
+
+# Single-tag forms of the rules above, for bash callers.
+_is_coding()  { awk -v t="$1" "${_AWK_RULES}"'BEGIN { exit !_coding(t) }'; }
+_model_key()  { awk -v t="$1" "${_AWK_RULES}"'BEGIN { print _key(t) }'; }
+# Why the rules refuse a tag outright (hosted or a build), or nothing.
+_tag_refusal() {
+  awk -v t="$1" "${_AWK_RULES}"'BEGIN {
+    if (_hosted(t)) print "hosted on ollama.com, not local"
+    else if (_isbuild(t)) print "a build, not a separate model" }'
+}
+
 # Trim leading/trailing whitespace safely. Never use xargs for this: it
 # treats quotes specially and mangles NOTES containing apostrophes.
 _trim() {
@@ -474,18 +517,28 @@ registry_reachable() {
   [ "$code" = "200" ] || [ "$code" = "404" ]
 }
 
+# The catalogue that candidate vetting compares with. A refresh points it
+# at its own in-progress proposal (after re-vetting), so a tag whose rows
+# were all rejected counts as absent and can come back correctly.
+CAT_REF=""
+
 # Unique family prefixes (text before the colon) from the live catalogue.
+# Always the live file, never CAT_REF: a family whose rows were all
+# rejected or are dead must still be scanned (independent review,
+# 2026-12-14).
 catalog_families() {
-  [ -f "$CATALOG" ] || return 0
-  grep -v '^#' "$CATALOG" | grep -v '^$' \
+  local f="$CATALOG"
+  [ -f "$f" ] || return 0
+  grep -v '^#' "$f" | grep -v '^$' \
     | awk -F'|' '{gsub(/^[ \t]+|[ \t]+$/,"",$2); split($2,a,":"); print a[1]}' \
     | sort -u || true
 }
 
 # All tags currently in the catalogue, one per line, trimmed.
 catalog_tags() {
-  [ -f "$CATALOG" ] || return 0
-  grep -v '^#' "$CATALOG" | grep -v '^$' \
+  local f="${CAT_REF:-$CATALOG}"
+  [ -f "$f" ] || return 0
+  grep -v '^#' "$f" | grep -v '^$' \
     | awk -F'|' '{gsub(/^[ \t]+|[ \t]+$/,"",$2); print $2}' || true
 }
 
@@ -568,18 +621,18 @@ _page_tags() {
     | awk '!seen[$0]++' || true
 }
 
-# One tag per model, not one per build: drop latest and any tag with a
-# build token (quantization or format); if nothing is left, keep the tags
-# whose only build token is a final q4_K_M (families that publish only
-# builds, e.g. qwen3.8-flash-next:125b-a6b-q4_K_M). Prints longest first,
-# so that of two aliases the more explicit name is kept.
+# One tag per model, not one per build: drop latest, hosted (cloud) tags
+# and any tag with a build token (quantization or format); if nothing is
+# left, keep the tags whose only build token is a final q4_K_M (families
+# that publish only builds, e.g. qwen3.8-flash-next:125b-a6b-q4_K_M).
+# Prints longest first, so that of two aliases the more explicit name is
+# kept.
 _filter_tags() {
-  awk '
-    function build(x) { x = tolower(x); return x ~ /^(q[0-9].*|fp16|bf16|nvfp4|mxfp8|mlx.*|mtp.*|dflash.*)$/ }
-    $0 == "" || $0 == "latest" { next }
+  awk "${_AWK_RULES}"'
+    $0 == "" || $0 == "latest" || _hosted($0) { next }
     {
       n = split($0, tok, "-"); nb = 0; lastq = 0
-      for (i = 1; i <= n; i++) if (build(tok[i])) { nb++; if (i == n && tolower(tok[i]) == "q4_k_m") lastq = 1 }
+      for (i = 1; i <= n; i++) if (_build(tok[i])) { nb++; if (i == n && tolower(tok[i]) == "q4_k_m") lastq = 1 }
       if (nb == 0) keep[++k] = $0
       else if (nb == 1 && lastq) q4[++m] = $0
     }
@@ -617,7 +670,7 @@ _tag_arch() {
 # True if the catalogue already holds a "# REVIEW:" line for tag $1, in
 # either form (all-REVIEW from 1.2.0 and earlier, or filled from 1.3.0).
 _is_suggested() {
-  awk -F'|' -v t="$1" 'index($0, "# REVIEW: ") == 1 && $2 == t { f = 1 } END { exit !f }' "$CATALOG"
+  awk -F'|' -v t="$1" 'index($0, "# REVIEW: ") == 1 { x = $2; gsub(/^[ \t\r]+|[ \t\r]+$/, "", x); if (x == t) f = 1 } END { exit !f }' "${CAT_REF:-$CATALOG}"
 }
 
 # MIN_RAM for a SIZE (see MIN_RAM_FIT_PCT), or REVIEW.
@@ -655,12 +708,13 @@ _tag_page_arch() {
 # family, $3 its capability badges. Skips tags already in the catalogue or
 # already suggested, tags the registry doesn't serve, and aliases: a
 # manifest ID (as --sync-models computes it) equal to that of a catalogue
-# tag or pending suggestion of this family, or of a candidate already kept.
+# tag or pending suggestion of this family, or of a candidate already kept,
+# and other builds: a model key (see _AWK_RULES) equal to one of theirs.
 # With --accept-new, pending suggestions of a catalogue family are vetted
 # again (so they can be accepted) instead of skipped. Echoes the count kept.
 _vet_candidates() {
   local fam="$1" out="$2" caps="$3" src="$4" mf ids="" t code id size arch kept=0 cat_tags rev_tags
-  local page_arch arch_note min roles role coder notes today revet="no" caps_list tags_in rt
+  local page_arch arch_note min roles role notes today revet="no" caps_list tags_in rt keys mkey all_rev
   # A family page that can't be read gives "?": daily only, and nothing
   # from this family is accepted live, since its roles may be incomplete.
   if [ "$caps" = "?" ]; then caps=""; caps_list="capabilities unknown"; [ "$src" = "C" ] && src="N"
@@ -669,30 +723,42 @@ _vet_candidates() {
   mf="$(mktemp)"; today="$(date +%Y-%m-%d)"
   tags_in="$(cat)"
   cat_tags="$(catalog_tags | grep -E "^${fam//./[.]}:" || true)"
-  rev_tags="$(sed -n 's/^# REVIEW: [^|]*|\([^|]*\)|.*/\1/p' "$CATALOG" | grep -E "^${fam//./[.]}:" || true)"
+  rev_tags="$(sed -n 's/^# REVIEW: [^|]*|\([^|]*\)|.*/\1/p' "${CAT_REF:-$CATALOG}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -E "^${fam//./[.]}:" || true)"
+  # Every pending tag seeds the model keys, even those re-vetted below, so
+  # a pending 27b is accepted and a longer 27b-instruct skipped, not the
+  # reverse (independent review, 2026-12-14).
+  all_rev="$rev_tags"
   if [ "$revet" = "yes" ]; then
     # Pending tags on this run's list are vetted again, so only those that
     # aren't seed the alias IDs (an alias of a pending tag that dropped off
     # the page must not be accepted beside it).
     local seed=""
     for rt in $rev_tags; do
-      printf '%s\n' "$tags_in" | sed "s#^#${fam}:#" | grep -qxF -- "$rt" || seed="${seed} ${rt}"
+      printf '%s\n' "$tags_in" | sed "s#^#${fam}:#" | grep -xF -- "$rt" >/dev/null || seed="${seed} ${rt}"
     done
     rev_tags="$seed"
   fi
   for t in $cat_tags $rev_tags; do
     if [ "$(_fetch_manifest "$t" "$mf")" = "200" ]; then ids="${ids}$(_sha256 "$mf" | cut -c1-12)"$'\n'; fi
   done
+  # Model keys, as "key<TAB>tag", first in catalogue order holding a key: a
+  # candidate whose key is held by a different tag is another build of a
+  # model already present
+  # (gemma4:26b-a4b beside gemma4:26b-a4b-it-qat).
+  keys="$(for t in $cat_tags $all_rev; do printf '%s\n' "$t"; done | awk "${_AWK_RULES}"'NF { print _key($0) "\t" $0 }' || true)"
   while IFS= read -r t; do
     [ -n "$t" ] || continue
     t="${fam}:${t}"
-    printf '%s\n' "$cat_tags" | grep -qxF -- "$t" && continue
+    printf '%s\n' "$cat_tags" | grep -xF -- "$t" >/dev/null && continue
     if [ "$revet" != "yes" ] && _is_suggested "$t"; then continue; fi
+    mkey="$(_model_key "$t")"
+    [ -n "$mkey" ] && printf '%s\n' "$keys" | awk -F'\t' -v k="$mkey" -v t="$t" '!($1 in m) { m[$1] = $2 } END { exit !((k in m) && m[k] != t) }' && continue
     code="$(_fetch_manifest "$t" "$mf")"
     [ "$code" = "200" ] || continue
     id="$(_sha256 "$mf" | cut -c1-12)"
-    printf '%s' "$ids" | grep -qxF -- "$id" && continue
+    printf '%s' "$ids" | grep -xF -- "$id" >/dev/null && continue
     ids="${ids}${id}"$'\n'
+    keys="${keys}"$'\n'"${mkey}"$'\t'"${t}"
     size="$(_manifest_size_gb "$mf")"; [ -n "$size" ] || size="REVIEW"
     min="$(_min_ram_for "$size")"
     arch="$(_tag_arch "${t##*:}")"; arch_note="from tag"
@@ -701,8 +767,7 @@ _vet_candidates() {
       arch="dense"; arch_note="${page_arch:-unknown}"
       case "$page_arch" in *moe*) arch="moe" ;; esac
     fi
-    case "$t" in *coder*|*codestral*|*devstral*) coder="yes" ;; *) coder="no" ;; esac
-    if [ "$coder" = "yes" ]; then roles="coding"
+    if _is_coding "$t"; then roles="coding"
     else
       roles="daily"
       case " $caps " in *" vision "*) roles="$roles vision" ;; esac
@@ -737,7 +802,7 @@ _newest_families() {
     | grep -oE 'href="/library/[a-zA-Z0-9._-]+"' \
     | sed -E 's#href="/library/([^"]+)"#\1#' \
     | awk '!seen[$0]++' \
-    | while IFS= read -r f; do printf '%s\n' "$known" | grep -qxF -- "$f" || printf '%s\n' "$f"; done \
+    | while IFS= read -r f; do printf '%s\n' "$known" | grep -xF -- "$f" >/dev/null || printf '%s\n' "$f"; done \
     | head -n "$DISCOVER_NEWEST" || true
 }
 
@@ -795,20 +860,91 @@ collect_candidates() {
 # wait as "# REVIEW:" lines and which would fit this machine. Before 1.2.0
 # a confirmed apply added them and nothing ever said so (deepthought,
 # LLM-016).
+#
+# "Would fit" applies the gates a pick must pass (budget, MIN_RAM, and the
+# dense cap for dense rows), so a tag listed there could be picked once
+# adopted. The hint names --adopt, and --accept-new only for pending tags
+# whose family already has a live row: until 1.4.0 it offered
+# --accept-new for everything, which never adopts a --discover find.
 report_pending_suggestions() {
-  local n fits
+  local n fits own fams
   [ -f "$CATALOG" ] || return 0
   n="$(sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' '{ t = $2; gsub(/[ \t]/, "", t); if (t != "" && !(t in s)) { s[t] = 1; c++ } } END { print c + 0 }' || true)"
   [ "${n:-0}" -gt 0 ] || return 0
-  fits="$(sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' -v budget="$SYS_BUDGET_GB" -v ram="$SYS_RAM_GB" '
-    { m = $1; t = $2; s = $3; gsub(/[ \t]/, "", m); gsub(/[ \t]/, "", t); gsub(/[ \t]/, "", s) }
+  fits="$(sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' -v budget="$SYS_BUDGET_GB" -v ram="$SYS_RAM_GB" -v cap="${SYS_DENSE_CAP_GB:-}" '
+    { m = $1; t = $2; s = $3; a = $4; r = $5; gsub(/[ \t\r]/, "", m); gsub(/[ \t\r]/, "", t); gsub(/[ \t\r]/, "", s); gsub(/[ \t\r]/, "", a); gsub(/[ \t\r]/, "", r) }
     t in seen { next }
-    s ~ /^[0-9]+(\.[0-9]+)?$/ && (s + 0) <= (budget + 0) && (m !~ /^[0-9]+$/ || (m + 0) <= (ram + 0)) {
+    # Only lines --adopt would take (every field filled) can "fit".
+    s ~ /^[0-9]+(\.[0-9]+)?$/ && m ~ /^[0-9]+$/ && (a == "moe" || a == "dense") && r != "REVIEW" && r != "" \
+      && (s + 0) <= (budget + 0) && (m + 0) <= (ram + 0) \
+      && (a != "dense" || cap == "" || (s + 0) <= (cap + 0)) {
       seen[t] = 1; out = out (out == "" ? "" : ", ") t " (" s " GB)" }
     END { print out }' || true)"
+  # Space-separated: macOS's BWK awk rejects a newline inside a -v value.
+  fams="$(catalog_families | tr '\n' ' ')"
+  own="$(sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' -v fams="$fams" '
+    BEGIN { n = split(fams, f, " "); for (i = 1; i <= n; i++) live[f[i]] = 1 }
+    { t = $2; gsub(/[ \t]/, "", t); if (t == "" || (t in s)) next; s[t] = 1; fam = t; sub(/:.*$/, "", fam); if (fam in live) c++ }
+    END { print c + 0 }' || true)"
   printf '\n%s suggested model(s) in the catalogue await review (# REVIEW: lines). They are never picked until reviewed.\n' "$n"
   [ -z "$fits" ] || printf '  Would fit this machine: %s\n' "$fits"
-  printf '  To adopt them: run %s --refresh-catalog-apply --accept-new, or delete the leading "# REVIEW: " from a row in %s.\n' "$SCRIPT_NAME" "$CONFIG_DIR/models.catalog"
+  printf '  To adopt one: run %s --adopt <tag>, or delete the leading "# REVIEW: " from its rows in %s.\n' "$SCRIPT_NAME" "$CONFIG_DIR/models.catalog"
+  if [ "${own:-0}" -gt 0 ]; then
+    printf '  %s of them are from families already in your catalogue: %s --refresh-catalog-apply --accept-new adopts those.\n' "$own" "$SCRIPT_NAME"
+  fi
+}
+
+# Copy catalogue $1 to stdout with Last-Updated set to today: the line is
+# replaced, or added first when the file has none, so "set to today" is
+# always true (independent review, 2026-12-14).
+_stamp_last_updated() {
+  awk -v d="$(date +%Y-%m-%d)" '{ l[++n] = $0; if ($0 ~ /^# Last-Updated:/) { l[n] = "# Last-Updated: " d; f = 1 } }
+    END { if (!f) print "# Last-Updated: " d; for (i = 1; i <= n; i++) print l[i] }' "$1"
+}
+
+# Re-vet what the program wrote earlier: copy catalogue $1 to $2, applying
+# the current candidate rules (_AWK_RULES) to
+#  - live rows whose NOTES are still generated ("Auto-added ... Edit
+#    freely."): hosted, a build, another build of a kept row (a row a
+#    person wrote, anywhere; a generated row earlier in the file), or a
+#    role that doesn't fit the coding rule -> "# REJECTED (<reason>): <row>";
+#  - "# REVIEW:" lines: the same tests against the kept live rows, or a tag
+#    that already has a live row -> dropped.
+# A row whose NOTES a person changed is never touched. Writes
+# "<rejected rows> <dropped lines>" to file $3. Needs no network. Until 1.4.0 nothing
+# re-checked generated rows, so the 3.9.0 rules' mistakes stayed live
+# (deepthought, 2026-12-14).
+_revet_catalog() {
+  awk -F'|' -v cf="$3" "${_AWK_RULES}"'
+    function gen(n) { return n ~ /^Auto-added / && n ~ /Edit freely\.$/ }
+    function live(l) { return l !~ /^[ \t]*#/ && l !~ /^[ \t\r]*$/ }
+    FNR == 1 { pass++ }
+    # Pass 1: the model keys of rows a person wrote.
+    pass == 1 { if (live($0)) { t = _trimf($2); if (!gen(_trimf($7))) { k = _fam(t) SUBSEP _key(t); if (!(k in hand)) hand[k] = t } } next }
+    # Pass 2: decide each generated row, in file order.
+    pass == 2 {
+      if (!live($0)) next
+      t = _trimf($2); r = _trimf($5); if (!gen(_trimf($7))) { kept[_fam(t) SUBSEP _key(t)] = t; lt[t] = 1; next }
+      k = _fam(t) SUBSEP _key(t); why = ""
+      if (_hosted(t)) why = "hosted on ollama.com, not local"
+      else if (_isbuild(t)) why = "a build, not a separate model"
+      else if ((k in hand) && hand[k] != t) why = "another build of " hand[k]
+      else if ((k in genk) && genk[k] != t) why = "another build of " genk[k]
+      else if (_coding(t) != (r == "coding")) why = "role " r " does not fit this model"
+      if (why != "") rej[FNR] = why
+      else { if (!(k in genk)) genk[k] = t; kept[k] = t; lt[t] = 1 }
+      next
+    }
+    # Pass 3: write it out.
+    {
+      if (FNR in rej) { print "# REJECTED (" rej[FNR] "): " $0; nr++; next }
+      if (index($0, "# REVIEW: ") == 1) {
+        t = _trimf($2); r = _trimf($5); k = _fam(t) SUBSEP _key(t)
+        if (_hosted(t) || _isbuild(t) || (t in lt) || ((k in kept) && kept[k] != t) || (r != "REVIEW" && _coding(t) != (r == "coding"))) { nd++; next }
+      }
+      print
+    }
+    END { printf "%d %d\n", nr, nd > cf }' "$1" "$1" "$1" > "$2"
 }
 
 # ---------------------------------------------------------------------------
@@ -825,7 +961,7 @@ report_pending_suggestions() {
 #     proposal is not. apply_catalog_proposal stamps it on confirmation.
 # Never touches the live catalogue. Returns 0.
 # ---------------------------------------------------------------------------
-REVIEW_HEADER="# --- Suggested by --refresh-catalog: delete '# REVIEW: ' to adopt a row, or run --refresh-catalog-apply --accept-new ---"
+REVIEW_HEADER="# --- Suggested by --refresh-catalog: run --adopt <tag>, or delete '# REVIEW: ' to adopt a row ---"
 PROPOSAL_BUILT="no"
 
 build_catalog_proposal() {
@@ -838,7 +974,12 @@ build_catalog_proposal() {
     return 0
   fi
   log "Building a catalogue proposal (live file is not touched)"
-  local tmp; tmp="$(mktemp)"
+  local tmp vetted counts ref rejected=0 dropped=0
+  tmp="$(mktemp)"; vetted="$(mktemp)"; counts="$(mktemp)"; ref="$(mktemp)"
+  # Re-vet generated rows and pending suggestions first: a rejected row
+  # becomes a comment, so the walk below passes it through unprobed.
+  _revet_catalog "$CATALOG" "$vetted" "$counts"
+  read -r rejected dropped < "$counts" || true
   local live=0 dead=0 added=0 accepted_rows=0 rawline ram tag size arch role ver notes trimtag status
   while IFS= read -r rawline || [ -n "$rawline" ]; do
     case "$rawline" in
@@ -858,7 +999,12 @@ build_catalog_proposal() {
       *)  # unknown: pass through unchanged
         printf '%s|%s|%s|%s|%s|%s|%s\n' "$ram" "$trimtag" "$size" "$arch" "$role" "$(_trim "$ver")" "$notes" >> "$tmp" ;;
     esac
-  done < "$CATALOG"
+  done < "$vetted"
+  rm -f "$vetted" "$counts"
+  # Candidates are vetted against the proposal as it stands now (a snapshot:
+  # $tmp grows below), so a tag whose rows were all rejected counts as
+  # absent and comes back if the rules still allow it.
+  cp "$tmp" "$ref"; CAT_REF="$ref"
 
   # Candidates are vetted (live, new, not an alias) as they are collected,
   # with every field filled in. Without --accept-new each row is a
@@ -889,26 +1035,27 @@ build_catalog_proposal() {
     filtered="$(mktemp)"
     # Space-separated: macOS's BWK awk rejects a newline inside a -v value.
     awk -F'|' -v list="$(printf '%s' "$accepted" | tr '\n' ' ')" 'BEGIN { n = split(list, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") acc[a[i]] = 1 }
-      index($0, "# REVIEW: ") == 1 && ($2 in acc) { next } { print }' "$tmp" > "$filtered"
+      index($0, "# REVIEW: ") == 1 { x = $2; gsub(/^[ \t\r]+|[ \t\r]+$/, "", x); if (x in acc) next } { print }' "$tmp" > "$filtered"
     mv "$filtered" "$tmp"
     printf '%s\n' "$acc_hdr" >> "$tmp"
     while IFS='|' read -r src cmin ctag csize carch crole cver cnotes; do
       [ -n "$ctag" ] || continue
-      printf '%s\n' "$accepted" | grep -qxF -- "$ctag" || continue
+      printf '%s\n' "$accepted" | grep -xF -- "$ctag" >/dev/null || continue
       printf '%s|%s|%s|%s|%s|%s|%s\n' "$cmin" "$ctag" "$csize" "$carch" "$crole" "$cver" "$cnotes" >> "$tmp"
       accepted_rows=$((accepted_rows+1))
     done < "$cands"
   fi
-  rm -f "$cands"
+  rm -f "$cands" "$ref"; CAT_REF=""
 
   catalog_install "$tmp" "$proposed"
   PROPOSAL_BUILT="yes"
   printf '\n'
   ok "Wrote proposal: $proposed"
-  printf 'Summary: %d live, %d dead, %d new suggestion(s) added as "# REVIEW:" comments, %d new live row(s).\n' "$live" "$dead" "$added" "$accepted_rows"
-  printf '\nSuggestions arrive with every field filled in but stay comments: delete\n'
-  printf 'the leading "# REVIEW: " to adopt a row, or use --accept-new to add the\n'
-  printf 'new models of your own families as live rows.\n'
+  printf 'Summary: %d live, %d dead, %d new suggestion(s) added as "# REVIEW:" comments, %d new live row(s), %d generated row(s) rejected, %d suggestion line(s) dropped.\n' \
+    "$live" "$dead" "$added" "$accepted_rows" "${rejected:-0}" "${dropped:-0}"
+  printf '\nSuggestions arrive with every field filled in but stay comments: adopt\n'
+  printf 'one with --adopt <tag>, or use --accept-new to add the new models of your\n'
+  printf 'own families as live rows.\n'
   printf '\nCompare against the live file:\n'
   printf '  diff "%s" "%s"\n' "$CATALOG" "$proposed"
   printf 'Apply it with --refresh-catalog-apply, or by hand:\n'
@@ -930,13 +1077,32 @@ apply_catalog_proposal() {
     warn "No new proposal was built, so nothing was applied."
     return 0
   fi
+  # A proposal identical to the live file has nothing to review: until 1.4.0
+  # it still asked to replace the file with itself and stamped the date
+  # (deepthought, 2026-12-14). Now it only offers to record a review.
+  # Line by line with CRs removed: a missing final newline or CRLF endings
+  # are not a change (independent review, 2026-12-14).
+  if cmp -s <(awk '{ sub(/\r$/, ""); print }' "$CATALOG") <(awk '{ sub(/\r$/, ""); print }' "$proposed"); then
+    if catalog_is_real; then as_root rm -f "$proposed"; else rm -f "$proposed"; fi
+    printf '\nNo changes: the proposal matches your catalogue.\n'
+    if confirm "Mark the catalogue as reviewed today (sets Last-Updated)?"; then
+      local stamped; stamped="$(mktemp)"
+      catalog_backup
+      _stamp_last_updated "$CATALOG" > "$stamped"
+      catalog_install "$stamped" "$CATALOG"
+      ok "Last-Updated set to today. Backup kept alongside it."
+    else
+      log "Left the live catalogue unchanged."
+    fi
+    return 0
+  fi
   printf '\n'
   diff "$CATALOG" "$proposed" || true
   printf '\n'
   if confirm "Replace the live catalogue with this proposal?"; then
     local dated; dated="$(mktemp)"
     catalog_backup
-    sed "s/^# Last-Updated:.*/# Last-Updated: $(date +%Y-%m-%d)/" "$proposed" > "$dated"
+    _stamp_last_updated "$proposed" > "$dated"
     catalog_install "$dated" "$CATALOG"
     if catalog_is_real; then as_root rm -f "$proposed"; else rm -f "$proposed"; fi
     ok "Catalogue updated and Last-Updated set to today. Backup kept alongside it."
@@ -946,6 +1112,67 @@ apply_catalog_proposal() {
   return 0
 }
 
+
+# ---------------------------------------------------------------------------
+# --adopt: make named pending suggestions live. This is how a --discover
+# find becomes a pick: a person names it, so no unfamiliar family becomes a
+# pick unseen. Until 1.4.0 the pending report offered --accept-new for
+# every suggestion, though --accept-new never adopts a --discover find
+# (deepthought, 2026-12-14). All or nothing: any refused tag changes
+# nothing, so a typo can't half-apply a list. No network: the suggestion
+# was vetted when it was made.
+# ---------------------------------------------------------------------------
+ADOPT_TAGS=""
+adopt_suggestions() {
+  ensure_catalog
+  local t seen="" tags="" refused="" why n=0 new
+  for t in $ADOPT_TAGS; do
+    _has_line "$seen" "$t" && continue
+    seen="${seen}${t}"$'\n'; tags="${tags} ${t}"; n=$((n+1))
+    why=""
+    if catalog_tags | grep -xF -- "$t" >/dev/null; then why="already in the catalogue"
+    elif ! _is_suggested "$t"; then why="not a pending suggestion"
+    else
+      why="$(_tag_refusal "$t")"
+      if [ -z "$why" ] && awk -F'|' -v t="$t" "${_AWK_RULES}"'
+          index($0, "# REVIEW: ") == 1 && _trimf($2) == t {
+            sub(/^# REVIEW: /, ""); if (_trimf($1) == "REVIEW" || _trimf($3) == "REVIEW" || _trimf($4) == "REVIEW" || _trimf($5) == "REVIEW") f = 1 }
+          END { exit !f }' "$CATALOG"; then
+        why="has unfilled fields; run --refresh-catalog first, or edit the row by hand"
+      fi
+    fi
+    [ -z "$why" ] || refused="${refused}  ${t}: ${why}"$'\n'
+  done
+  if [ "$n" -eq 0 ]; then error "--adopt needs a tag, e.g. --adopt qwen4:35b-a3b"; fi
+  if [ -n "$refused" ]; then
+    printf '\n%sNothing was adopted.%s These tags were refused:\n%s' "$C_RED" "$C_RESET" "$refused" >&2
+    printf 'Pending suggestions are the "# REVIEW:" lines in %s.\n' "$CATALOG_PATH" >&2
+    exit 1
+  fi
+  new="$(mktemp)"
+  # Drop the tags' "# REVIEW:" lines and append them, unchanged and in file
+  # order, as live rows. NOTES stay generated, so later refreshes re-vet
+  # them like any other generated row.
+  awk -F'|' -v list="$tags" -v hdr="# --- Adopted by --adopt on $(date +%Y-%m-%d) ---" "${_AWK_RULES}"'
+    BEGIN { n = split(list, a, " "); for (i = 1; i <= n; i++) want[a[i]] = 1 }
+    index($0, "# REVIEW: ") == 1 && (_trimf($2) in want) { r = $0; sub(/^# REVIEW: /, "", r); rows[++k] = r; next }
+    { print }
+    END { print hdr; for (i = 1; i <= k; i++) print rows[i] }' "$CATALOG" > "$new"
+  printf '\n'
+  diff "$CATALOG" "$new" || true
+  if confirm "Adopt ${n} model(s) into the live catalogue?"; then
+    local dated; dated="$(mktemp)"
+    catalog_backup
+    _stamp_last_updated "$new" > "$dated"
+    rm -f "$new"
+    catalog_install "$dated" "$CATALOG"
+    ok "Adopted ${n} model(s); Last-Updated set to today. Backup kept alongside it."
+    printf 'Run %s --recommend to see the picks, then --sync-models to pull.\n' "$SCRIPT_NAME"
+  else
+    rm -f "$new"
+    log "Left the live catalogue unchanged."
+  fi
+}
 
 # ===========================================================================
 # SYSTEM DETECTION
@@ -1105,6 +1332,9 @@ best_for_role() {
     /^[[:space:]]*#/ { next }
     /^[[:space:]]*$/ { next }
     {
+      # A row adopted from a padded "# REVIEW:" line keeps its padding.
+      gsub(/^[ \t\r]+|[ \t\r]+$/, "", $1)
+      gsub(/^[ \t\r]+|[ \t\r]+$/, "", $3)
       gsub(/^[ \t]+|[ \t]+$/, "", $2)
       gsub(/^[ \t]+|[ \t]+$/, "", $4)
       gsub(/^[ \t]+|[ \t]+$/, "", $5)
@@ -1191,14 +1421,14 @@ print_system_report() {
 _model_norm() { case "$1" in *:*) printf '%s' "$1" ;; *) printf '%s:latest' "$1" ;; esac; }
 
 # True if the newline-separated list $1 contains the exact line $2.
-_has_line() { printf '%s\n' "$1" | grep -qxF -- "$2"; }
+_has_line() { printf '%s\n' "$1" | grep -xF -- "$2" >/dev/null; }
 
 # True if `ollama show` lists an embedding capability. Fail-soft: an Ollama
 # without a Capabilities section simply reports false.
 _is_embedding_model() {
   ollama show "$1" 2>/dev/null \
     | awk 'tolower($0) ~ /capabilities/ { f = 1; next } f && /^[[:space:]]*$/ { f = 0 } f' \
-    | grep -qi 'embedding'
+    | grep -i 'embedding' >/dev/null
 }
 
 _sha256() { sha256sum "$1" | awk '{ print $1 }'; }
@@ -1727,17 +1957,31 @@ MODES
                     Write models.catalog.proposed: tags re-validated in
                     place, dead ones commented out, and the other models
                     your families publish (read from each family's tags
-                    page on ollama.com, one per model, with SIZE and ARCH
-                    filled in) suggested as "# REVIEW:" comments, which
+                    page on ollama.com, one per model: no cloud tags, no
+                    quantization builds, no second build of a model already
+                    present) suggested as "# REVIEW:" comments, which
                     --recommend and --sync-models list. Never touches the
                     live catalogue. Add --discover to also scan the
                     ${DISCOVER_NEWEST} newest library families. Every field of a
                     suggestion is filled in (MIN_RAM from its size, ARCH,
                     ROLE from its capabilities, NOTES). Add --accept-new to
                     add the new models of your own families as live rows.
+                    Rows the script generated earlier (NOTES still
+                    "Auto-added ... Edit freely.") and pending suggestions
+                    are re-checked against these rules; ones that now fail
+                    are commented out as "# REJECTED (<reason>)" or
+                    dropped. Rows you have edited are never touched.
     --refresh-catalog-apply
                     As --refresh-catalog, then replace the live catalogue
                     after a backup and confirmation, setting Last-Updated.
+                    When nothing would change, it only offers to mark the
+                    catalogue as reviewed today.
+    --adopt TAG     Make pending suggestions ("# REVIEW:" lines) live, so
+                    they can be picked: the way to adopt a model found by
+                    --discover. Repeat it or separate tags with commas.
+                    Shows the diff and asks first. If any tag is unknown,
+                    already live, unfilled, a cloud tag or a build, nothing
+                    is changed and it exits 1. Needs no network.
     --version       Print the version and exit.
     --help          Show this text.
 OPTIONS
@@ -1800,6 +2044,7 @@ EXAMPLES
     ./${SCRIPT_NAME} --webui-runtime venv --searxng-url http://192.168.1.23:8899
     ./${SCRIPT_NAME} --sync-models
     ./${SCRIPT_NAME} --benchmark
+    ./${SCRIPT_NAME} --adopt qwen4:35b-a3b
 HELPTEXT
   exit 0
 }
@@ -1836,7 +2081,7 @@ download() {  # url dest
   curl -fL "$progress" --max-time 3600 -o "$2" "$1"
 }
 
-has_gpu_vendor() { printf '%s' "$GPUS" | grep -q "^$1|"; }
+has_gpu_vendor() { printf '%s' "$GPUS" | grep "^$1|" >/dev/null; }
 
 install_ollama() {  # $1 = "force" to download even if installed
   local have q="" tmp
@@ -2391,8 +2636,8 @@ run_benchmark() {
     for role in daily reasoning coding vision light; do
       line="$(best_for_role "$role")"; [ -n "$line" ] || continue
       tag="$(field "$line" 2)"
-      printf '%s\n' "$listing" | grep -qxF "$tag" || continue
-      printf '%s\n' "$tags" | grep -qxF "$tag" || tags="${tags}${tag}"$'\n'
+      printf '%s\n' "$listing" | grep -xF "$tag" >/dev/null || continue
+      printf '%s\n' "$tags" | grep -xF "$tag" >/dev/null || tags="${tags}${tag}"$'\n'
     done
   fi
   if [ -z "$tags" ]; then
@@ -2456,6 +2701,10 @@ while [ $# -gt 0 ]; do
     --refresh-catalog-apply) MODE="refresh-catalog-apply" ;;
     --discover)      DISCOVER="yes" ;;
     --accept-new)    ACCEPT_NEW="yes" ;;
+    --adopt)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then error "--adopt needs a tag, e.g. --adopt qwen4:35b-a3b"; fi
+      MODE="adopt"; ADOPT_TAGS="${ADOPT_TAGS} $(printf '%s' "$2" | tr ',' ' ')"
+      shift ;;
     --yes)           ASSUME_YES="yes" ;;
     --webui-runtime)
       [ $# -ge 2 ] || error "--webui-runtime needs docker or venv"
@@ -2504,6 +2753,7 @@ case "$MODE" in
   check-models)          validate_catalog_tags fix; exit 0 ;;
   refresh-catalog)       build_catalog_proposal "$DISCOVER"; exit 0 ;;
   refresh-catalog-apply) apply_catalog_proposal "$DISCOVER"; exit 0 ;;
+  adopt)                 adopt_suggestions; exit 0 ;;
 esac
 
 # ===========================================================================
@@ -2637,7 +2887,7 @@ write_config
 install_commands
 
 if [ "$SKIP_MODEL" != "yes" ] && [ -n "$MODEL_TAG" ]; then
-  if ollama list 2>/dev/null | awk 'NR > 1 { print $1 }' | grep -qxF "$MODEL_TAG"; then
+  if ollama list 2>/dev/null | awk 'NR > 1 { print $1 }' | grep -xF "$MODEL_TAG" >/dev/null; then
     log "Model already present: $MODEL_TAG"
   else
     log "Pulling $MODEL_TAG. This is a large download and will take a while."

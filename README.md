@@ -106,7 +106,8 @@ If you run it on real GPU hardware or on 26.04, an issue with the output of `--r
 | `--uninstall` | Guided teardown. Asks before removing each piece. |
 | `--check-models` | Check every catalogue tag against the Ollama registry and correct the VERIFIED column. |
 | `--refresh-catalog` | Write `models.catalog.proposed` for review. Never touches the live catalogue. Suggestions are the other models your families publish, read from their ollama.com tags pages. Add `--discover` to also scan the 60 newest library families. |
-| `--refresh-catalog-apply` | As above, then apply the proposal after a backup and confirmation. Add `--accept-new` to add the new models of your own families as live rows. |
+| `--refresh-catalog-apply` | As above, then apply the proposal after a backup and confirmation. Add `--accept-new` to add the new models of your own families as live rows. When nothing would change, it only offers to mark the catalogue as reviewed today. |
+| `--adopt TAG` | Make waiting suggestions live so they can be picked, by name (repeat it, or separate tags with commas). The way to adopt a model found by `--discover`. Shows the diff and asks; if any tag is unknown, already live, unsized, a cloud tag or a build, it changes nothing and exits 1. |
 | `--version`, `--help` | |
 
 ## Options
@@ -203,10 +204,11 @@ Keeping it current:
 
 - `--check-models` probes every tag and fixes the VERIFIED column.
 - `--refresh-catalog` writes a proposal beside the live file: dead tags commented out in place, and the other models your families publish suggested as `# REVIEW:` comments you fill in. `--refresh-catalog-apply` applies it after showing the diff and asking. Only a confirmed apply sets `Last-Updated`.
-  - The registry can't list a family's tags, so suggestions come from each family's tags page on ollama.com, one per model: `latest` and builds such as `-q4_K_M` or `-bf16` are left out, and a tag that serves the same model as one you have is skipped. A family whose page can't be read falls back to probing common sizes, and the run says so.
-  - Suggestions arrive complete: SIZE from the registry manifest (rounded up); MIN_RAM as the smallest machine class (4, 8, 16, 24, 32, 48, 64 GB and up) the model fits within 72% of, the same rule that gives every built-in row; ARCH `moe` when the tag (`35b-a3b`) or the model's ollama.com page (`qwen35moe`) says so, otherwise `dense`; ROLE from the family's capabilities (a `daily` row, plus `vision` and `reasoning` rows; coder models get `coding` only; embedding models are never suggested); and NOTES saying when and why.
-  - By default each row is a `# REVIEW:` comment. `--refresh-catalog-apply --accept-new` adds the new models of the families already in your catalogue as live rows instead, including waiting suggestions that are still published, can be sized and aren't an alias of a model you have (any it can't accept keep their one comment); you still see the diff and confirm once. If a family's ollama.com page can't be read, nothing from that family is accepted that run. Families found by `--discover` always stay suggestions, so an unfamiliar model can't become a pick unseen.
-  - `--recommend` and `--sync-models` say how many suggestions are waiting, which would fit this machine, and how to adopt them.
+  - The registry can't list a family's tags, so suggestions come from each family's tags page on ollama.com, one per model: `latest`, cloud tags (they run on ollama.com, not on this machine) and builds such as `-q4_K_M`, `-int8`, `-iq4_NL`, `-it-qat` or `-bf16` are left out, and a tag that serves the same model as one you have, or is another build of it (`gemma4:26b-a4b` beside `gemma4:26b-a4b-it-qat`), is skipped. A family whose page can't be read falls back to probing common sizes, and the run says so.
+  - Suggestions arrive complete: SIZE from the registry manifest (rounded up); MIN_RAM as the smallest machine class (4, 8, 16, 24, 32, 48, 64 GB and up) the model fits within 72% of, the same rule that gives every built-in row; ARCH `moe` when the tag (`35b-a3b`) or the model's ollama.com page (`qwen35moe`) says so, otherwise `dense`; ROLE from the family's capabilities (a `daily` row, plus `vision` and `reasoning` rows; coding models (`coder`, `coding`, `devstral`, or a name part starting with `code`) get `coding` only; embedding models are never suggested); and NOTES saying when and why.
+  - By default each row is a `# REVIEW:` comment. `--refresh-catalog-apply --accept-new` adds the new models of the families already in your catalogue as live rows instead, including waiting suggestions that are still published, can be sized and aren't an alias of a model you have (any it can't accept keep their one comment); you still see the diff and confirm once. If a family's ollama.com page can't be read, nothing from that family is accepted that run. Families found by `--discover` stay suggestions until you name them with `--adopt <tag>`, so an unfamiliar model can't become a pick unseen.
+  - Every refresh re-checks the rows the script generated earlier (NOTES still `Auto-added ... Edit freely.`) and the waiting suggestions against these rules. A generated row that is now a cloud tag, a build, another build of a model you have, or a coding model in a non-coding role is commented out where it stands as `# REJECTED (<reason>): <row>`; a suggestion like that is dropped. A model the rules still allow comes back correctly in the same run. Rows whose NOTES you have edited are never touched.
+  - `--recommend` and `--sync-models` say how many suggestions are waiting, which would fit this machine (by the same checks as a pick, including the dense-model speed cap), and how to adopt them: `--adopt <tag>`, and `--accept-new` for those from families already in your catalogue.
 - Every registry check is fail-soft: offline, nothing changes and nothing fails.
 
 The catalogue is root-owned, so changes to it go through sudo. `--recommend` run without sudo rights uses the built-in catalogue if the file doesn't exist yet.
@@ -364,6 +366,15 @@ shellcheck -x llmstack-ubuntu.sh tests/unit.sh
 `PROMPT.md` is the specification the script is built to. CI (`.github/workflows/ci.yml`) runs lint, the unit tests on 24.04 and in a 26.04 container, and real installs on amd64 and arm64 runners.
 
 ## Changelog
+
+### v1.4.0
+- **Builds, cloud tags and duplicates no longer become picks.** `--refresh-catalog` now leaves out cloud tags and more quantization builds (`-int8`, `-int4`, `-iq4_NL`, `-it-qat`, `-f16`, `-fp8`), and skips another build of a model you already have. On a real 64 GB catalogue, 1.3.0-era `--accept-new` had added builds such as `qwen3.5:35b-a3b-int8`, which then outranked `qwen3.6:35b-a3b` on size alone.
+- **Earlier mistakes are cleaned up.** Every refresh re-checks the rows the script generated and the waiting suggestions, and comments out the ones that now fail as `# REJECTED (<reason>)`, in the diff you confirm. Rows you have edited are left alone.
+- **Coding models get the coding role** (`qwen3.6:27b-coding`, `north-mini-code`).
+- **`--adopt <tag>`** makes waiting suggestions live by name: the way to adopt a model found by `--discover`, which `--accept-new` never does. The waiting-suggestions message now says so, and its "Would fit" list applies the dense-model speed cap.
+- **An apply with nothing to change** says so and only offers to mark the catalogue as reviewed.
+- **Verified:** stub-tested in the unit tests with the same cases as MacOS-Local-LLM-Stack 3.10.0 (the wider filter, cloud tags, model keys, the coding rule, re-vetting and its idempotence, a builds-only family's `q4_K_M` tag kept, the empty-diff apply, `--adopt` with its all-or-nothing refusals, the report's dense cap and hint); key checks were mutation-tested. **Not verified:** a real refresh on an Ubuntu host with this version.
+- **`PROMPT.md`** updated from the maintainer's spec.
 
 ### v1.3.0
 - **Suggestions arrive complete.** `--refresh-catalog` now fills in MIN_RAM (from the size, by a rule that reproduces every built-in row), ARCH (from the tag or the model's ollama.com page), ROLE (from the family's capabilities; coding for coder models; embedding models skipped) and NOTES. Nothing needs hand-editing.
