@@ -18,8 +18,10 @@ PASSES=0; FAILS=0; label=""; out=""
 
 pass()   { PASSES=$((PASSES + 1)); echo "ok   [$label] $1"; }
 fail()   { FAILS=$((FAILS + 1)); echo "FAIL [$label] $1"; [ -z "$out" ] || printf '%s\n' "$out" | sed 's/^/     | /'; }
-expect() { if printf '%s\n' "$out" | grep -qE -- "$1"; then pass "/$1/"; else fail "expected /$1/"; fi; }
-reject() { if printf '%s\n' "$out" | grep -qE -- "$1"; then fail "unexpected /$1/"; else pass "not /$1/"; fi; }
+# grep reads all of its input: with grep -q under pipefail, printf can die of
+# SIGPIPE after an early match and a present line reads as missing (flaky).
+expect() { if printf '%s\n' "$out" | grep -E -- "$1" >/dev/null; then pass "/$1/"; else fail "expected /$1/"; fi; }
+reject() { if printf '%s\n' "$out" | grep -E -- "$1" >/dev/null; then fail "unexpected /$1/"; else pass "not /$1/"; fi; }
 check()  { if eval "$1"; then pass "$2"; else fail "$2"; fi; }   # check 'test expr' 'description'
 
 # ---------------------------------------------------------------------------
@@ -991,6 +993,8 @@ cp "$c" "$T/fit.combo"
 fit y --adopt part:9b-a1b --adopt-fitting; check "[ $RC -eq 1 ]" "--adopt + --adopt-fitting exits 1"; expect 'Choose one mode'
 fit y --adopt-fitting --recommend; check "[ $RC -eq 1 ]" "--adopt-fitting + --recommend exits 1"
 check 'cmp -s "$c" "$T/fit.combo"' "combined modes change nothing"
+fit y --adopt-fitting --version; check "[ $RC -eq 1 ]" "--adopt-fitting + --version exits 1 (as on Windows)"
+fit y --model --status --adopt-fitting; check "[ $RC -eq 0 ]" "an option value that looks like a mode is not counted"
 
 label="pending suggestions: --recommend and --sync-models report them"
 run --recommend cpu64; PC="$T/pending.catalog"; cp "$CFG/models.catalog" "$PC"
