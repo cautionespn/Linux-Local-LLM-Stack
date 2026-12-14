@@ -962,13 +962,14 @@ printf '%s\n' '# Last-Updated: 2026-01-01' '# Catalogue-Generation: 3.4.0' '4|gr
   "# REVIEW: 48|qwen4:35b-a3b|37.0|moe|daily|yes|$g" "# REVIEW: 48|qwen4:35b-a3b|37.0|moe|vision|yes|$g" "# REVIEW: 48|qwen4:35b-a3b|37.0|moe|reasoning|yes|$g" \
   "# REVIEW: 48|bigdense:27b|29.6|dense|daily|yes|$g" '# REVIEW: REVIEW|unfilled:9b|5.0|REVIEW|REVIEW|yes|x' \
   "# REVIEW: 4|kimi-k3:cloud|0.1|dense|daily|yes|$g" "# REVIEW: 192|huge:200b-a10b|120.0|moe|daily|yes|$g" \
-  "# REVIEW: 8|small:8b-a1b|5.0|moe|coding|yes|$g" "# REVIEW: 32|qwen3.6:35b-a3b|23|moe|vision|yes|$g" > "$c"
+  "# REVIEW: 8|small:8b-a1b|5.0|moe|coding|yes|$g" "# REVIEW: 32|qwen3.6:35b-a3b|23|moe|vision|yes|$g" \
+  "# REVIEW: 16|part:9b-a1b|6.0|moe|daily|yes|$g" '# REVIEW: REVIEW|part:9b-a1b|6.0|moe|vision|yes|x' > "$c"
 cp "$c" "$T/fit.before"
 fit() { RC=0; out="$(printf '%s\n' "$1" | LLMSTACK_ROOT="$(hw cpu64)" LLMSTACK_CONFIG_DIR="$R" PATH="$T/bin:$PATH" "$S" "${@:2}" 2>&1)" || RC=$?; }
 fit n --adopt-fitting; check "[ $RC -eq 0 ]" "no exits 0"
 expect '^These 2 model\(s\) fit this machine:$'
 expect '^  qwen4:35b-a3b \(37\.0 GB, moe, daily, vision, reasoning\)$'; expect '^  small:8b-a1b \(5\.0 GB, moe, coding\)$'
-reject 'bigdense|unfilled|kimi|huge|^  qwen3\.6:35b-a3b \('
+reject 'bigdense|unfilled|kimi|huge|part:9b|^  qwen3\.6:35b-a3b \('
 check 'cmp -s "$c" "$T/fit.before"' "no changes nothing"
 fit y --adopt-fitting; check "[ $RC -eq 0 ]" "yes exits 0"
 D="$(date +%Y-%m-%d)"
@@ -978,12 +979,18 @@ check 'grep -qxF "8|small:8b-a1b|5.0|moe|coding|yes|$g" "$c"' "small live"
 for t in bigdense:27b unfilled:9b kimi-k3:cloud huge:200b-a10b; do check "grep -q \"^# REVIEW: [^|]*|$t|\" \"\$c\"" "$t still pending"; done
 expect '^  daily: +qwen3\.6:35b-a3b -> qwen4:35b-a3b$'; expect '^  coding: +\(none\) -> small:8b-a1b$'; expect '^  light: +granite4\.2:3b \(unchanged\)$'
 expect 'Run llmstack-ubuntu\.sh --sync-models to pull the new picks\.'
+check 'grep -qx "# Last-Updated: $D" "$c"' "Last-Updated set by --adopt-fitting"
+check 'ls "$c".backup-* >/dev/null 2>&1' "backup kept by --adopt-fitting"
 cp "$c" "$T/fit.after"
-fit n --recommend; check '! printf "%s\n" "$out" | grep "Would fit this machine" | grep -q kimi' "Would fit leaves out a hosted tag"
+fit n --recommend; check '! printf "%s\n" "$out" | grep "Would fit this machine" | grep -qE "kimi|part:9b|qwen3\.6:35b-a3b"' "Would fit leaves out what --adopt refuses"
 fit y --adopt-fitting; check "[ $RC -eq 0 ]" "nothing to adopt exits 0"
 expect '^No pending suggestion fits this machine; nothing to adopt\.$'; check 'cmp -s "$c" "$T/fit.after"' "nothing changes"
 printf '%s\n' "# REVIEW: 16|tiny:3b|2.0|dense|light|yes|$g" >> "$c"
 fit y --adopt tiny:3b; expect '^No pick changed\.$'
+cp "$c" "$T/fit.combo"
+fit y --adopt part:9b-a1b --adopt-fitting; check "[ $RC -eq 1 ]" "--adopt + --adopt-fitting exits 1"; expect 'Choose one mode'
+fit y --adopt-fitting --recommend; check "[ $RC -eq 1 ]" "--adopt-fitting + --recommend exits 1"
+check 'cmp -s "$c" "$T/fit.combo"' "combined modes change nothing"
 
 label="pending suggestions: --recommend and --sync-models report them"
 run --recommend cpu64; PC="$T/pending.catalog"; cp "$CFG/models.catalog" "$PC"
