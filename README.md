@@ -368,6 +368,9 @@ shellcheck -x llmstack-ubuntu.sh tests/unit.sh
 
 ## Changelog
 
+### v1.5.1
+- When no waiting suggestion fits this machine, the waiting-suggestions message says so and why (needs more memory, over the model budget, dense and over the dense cap, not filled in, or can't be adopted), and no longer suggests `--adopt`.
+
 ### v1.5.0
 - **`--adopt-fitting`** adopts every waiting suggestion that could be picked on this machine in one confirmed step. Tags `--adopt` would refuse are left as they are.
 - **Both adopt modes print which picks changed**, role by role.
