@@ -159,7 +159,10 @@ if [ -n "$out" ] && [ "$out" != "/dev/null" ]; then
   case "$hdr" in *manifest.list*)
     case " ${FAKE_LISTS:-} " in *" $tag "*)
       g="$(printf 'manifest:%s:v1' "$tag" | sha256sum | cut -c1-64)"; x="$(printf 'manifest:%s:mlx' "$tag" | sha256sum | cut -c1-64)"
-      printf '{"schemaVersion":2,"mediaType":"application/vnd.ollama.manifest.list.v2+json","manifests":[{"digest":"sha256:%s","runner":"llamacpp"},{"digest":"sha256:%s","runner":"mlx"}]}' "$g" "$x" > "$out"; exit 0 ;;
+      printf '{"schemaVersion":2,"mediaType":"application/vnd.ollama.manifest.list.v2+json","manifests":[{"mediaType":"application/vnd.docker.distribution.manifest.v2+json","digest":"sha256:%s","runner":"llamacpp","format":"gguf"},{"mediaType":"application/vnd.docker.distribution.manifest.v2+json","digest":"sha256:%s","runner":"mlx","format":"safetensors"}]}' "$g" "$x" > "$out"; exit 0 ;;
+    esac
+    case " ${FAKE_EMPTY_LISTS:-} " in *" $tag "*)
+      printf '{"schemaVersion":2,"mediaType":"application/vnd.ollama.manifest.list.v2+json","manifests":[]}' > "$out"; exit 0 ;;
     esac ;;
   esac
   printf 'manifest:%s:v1' "$tag" > "$out"; exit 0
@@ -394,7 +397,7 @@ sync() {
 called()     { if grep -qxF -- "$1" "$FAKE_OLLAMA_LOG"; then pass "called '$1'"; else fail "expected ollama call '$1'"; fi; }
 not_called() { if grep -qxF -- "$1" "$FAKE_OLLAMA_LOG"; then fail "unexpected ollama call '$1'"; else pass "not called '$1'"; fi; }
 npulls()     { local got; got="$(grep -cxF -- "pull $1" "$FAKE_OLLAMA_LOG" || true)"; check "[ $got -eq $2 ]" "$2 pull(s) of $1 (got $got)"; }
-clear_fakes() { unset FAKE_LISTS FAKE_MLX FAKE_OLLAMA_MODELS FAKE_EMBED FAKE_PULL_FAIL FAKE_OLLAMA_DOWN FAKE_STALE FAKE_REG_DOWN FAKE_DISK_GB FAKE_LIVE FAKE_PULL_SCRIPT SYNC_PATH_FIRST SYNC_BLOBS_MODE SYNC_NO_BLOBS; }
+clear_fakes() { unset FAKE_LISTS FAKE_EMPTY_LISTS FAKE_MLX FAKE_OLLAMA_MODELS FAKE_EMBED FAKE_PULL_FAIL FAKE_OLLAMA_DOWN FAKE_STALE FAKE_REG_DOWN FAKE_DISK_GB FAKE_LIVE FAKE_PULL_SCRIPT SYNC_PATH_FIRST SYNC_BLOBS_MODE SYNC_NO_BLOBS; }
 
 label="sync happy path"; clear_fakes
 export FAKE_OLLAMA_MODELS="llama3.3:70b qwen2.5:32b-instruct nomic-embed-text gemma4:26b-a4b-it-qat"
@@ -576,6 +579,11 @@ check "[ $SYNC_RC -eq 0 ]" "exits 0"
 expect 'qwen3\.6:35b-a3b .* outdated'; expect 'Update qwen3\.6:35b-a3b'
 # gemma4 is not listed, so its MLX-style ID can't match the single manifest.
 expect 'gemma4:26b-a4b-it-qat .* outdated'
+label="sync 1.5.2: a list with no entries is unchecked"; clear_fakes
+export FAKE_OLLAMA_MODELS="qwen3.6:35b-a3b" FAKE_EMPTY_LISTS="qwen3.6:35b-a3b"
+sync 'n n n'
+check "[ $SYNC_RC -eq 0 ]" "exits 0"
+expect 'qwen3\.6:35b-a3b .* unchecked'; reject 'Update qwen3\.6'
 
 label="sync: failed update blocks removals"; clear_fakes
 export FAKE_OLLAMA_MODELS="qwen3.6:35b-a3b llama3.3:70b" FAKE_STALE="qwen3.6:35b-a3b" FAKE_PULL_FAIL="qwen3.6:35b-a3b"
