@@ -18,8 +18,10 @@ PASSES=0; FAILS=0; label=""; out=""
 
 pass()   { PASSES=$((PASSES + 1)); echo "ok   [$label] $1"; }
 fail()   { FAILS=$((FAILS + 1)); echo "FAIL [$label] $1"; [ -z "$out" ] || printf '%s\n' "$out" | sed 's/^/     | /'; }
-expect() { if printf '%s\n' "$out" | grep -qE -- "$1"; then pass "/$1/"; else fail "expected /$1/"; fi; }
-reject() { if printf '%s\n' "$out" | grep -qE -- "$1"; then fail "unexpected /$1/"; else pass "not /$1/"; fi; }
+# grep reads all of its input: with grep -q under pipefail, printf can die of
+# SIGPIPE after an early match and a present line reads as missing (flaky).
+expect() { if printf '%s\n' "$out" | grep -E -- "$1" >/dev/null; then pass "/$1/"; else fail "expected /$1/"; fi; }
+reject() { if printf '%s\n' "$out" | grep -E -- "$1" >/dev/null; then fail "unexpected /$1/"; else pass "not /$1/"; fi; }
 check()  { if eval "$1"; then pass "$2"; else fail "$2"; fi; }   # check 'test expr' 'description'
 
 # ---------------------------------------------------------------------------
@@ -217,7 +219,7 @@ mkhw jammy 32 22.04
 # ===========================================================================
 label="help"; out="$("$S" --help 2>&1)"; check '[ $? -eq 0 ]' "--help exits 0"
 for m in --install --update --status --recommend --sync-models --benchmark --uninstall \
-         --check-models --refresh-catalog --refresh-catalog-apply --discover --adopt \
+         --check-models --refresh-catalog --refresh-catalog-apply --discover --adopt --adopt-fitting \
          --webui-runtime --nvidia-driver --ollama-version --yes; do expect -- "$m"; done
 label="version"; out="$("$S" --version 2>&1)"
 expect "^llmstack-ubuntu\.sh v$(grep -m1 '^SCRIPT_VERSION=' "$S" | cut -d'"' -f2)$"
@@ -911,7 +913,8 @@ check 'grep -qxF "8|kev:4b-q4_K_M|2.8|dense|daily|yes|$g" "$c"' "builds-only q4_
 check '! grep -qE "^# REVIEW: [^|]*\|(qwen4:35b-a3b|flint:40b-a2b)\|" "$c"' "adopted REVIEW lines removed"
 check 'grep -q "^# REVIEW: 4|kimi-k3:cloud|" "$c"' "other suggestions kept"
 check 'grep -qx "# Last-Updated: $D" "$c"' "date set"
-expect 'Run llmstack-ubuntu\.sh --recommend to see the picks, then --sync-models to pull\.'
+expect '^Picks on this machine:'; expect '^  daily: +qwen3\.6:35b-a3b -> qwen4:35b-a3b$'; expect '^  light: +granite4\.2:3b \(unchanged\)$'
+expect 'Run llmstack-ubuntu\.sh --sync-models to pull the new picks\.'
 out="$(LLMSTACK_ROOT="$(hw cpu64)" LLMSTACK_CONFIG_DIR="$R" PATH="$T/bin:$PATH" "$S" --recommend 2>&1)"
 expect 'daily: +qwen4:35b-a3b$'
 unset FAKE_LIVE FAKE_PAGES FAKE_SIZES
@@ -954,6 +957,45 @@ mv "$p" "$c"; out="$(refresh "$R" --refresh-catalog --accept-new)"
 check '! grep -q "qwen3\.6:27b-instruct" "$c.proposed"' "the other build's REVIEW line dropped next run"
 unset FAKE_LIVE FAKE_PAGES
 
+label="--adopt-fitting 1.5.0: adopts exactly what fits and --adopt would take; prints pick changes"
+R="$T/fit15"; mkdir -p "$R"; c="$R/models.catalog"
+g='Auto-added 2026-12-14 by --refresh-catalog (arch from tag; tools). Edit freely.'
+printf '%s\n' '# Last-Updated: 2026-01-01' '# Catalogue-Generation: 3.4.0' '4|granite4.2:3b|2.2|dense|light|yes|light' '32|qwen3.6:35b-a3b|23|moe|daily|yes|kept' \
+  "# REVIEW: 48|qwen4:35b-a3b|37.0|moe|daily|yes|$g" "# REVIEW: 48|qwen4:35b-a3b|37.0|moe|vision|yes|$g" "# REVIEW: 48|qwen4:35b-a3b|37.0|moe|reasoning|yes|$g" \
+  "# REVIEW: 48|bigdense:27b|29.6|dense|daily|yes|$g" '# REVIEW: REVIEW|unfilled:9b|5.0|REVIEW|REVIEW|yes|x' \
+  "# REVIEW: 4|kimi-k3:cloud|0.1|dense|daily|yes|$g" "# REVIEW: 192|huge:200b-a10b|120.0|moe|daily|yes|$g" \
+  "# REVIEW: 8|small:8b-a1b|5.0|moe|coding|yes|$g" "# REVIEW: 32|qwen3.6:35b-a3b|23|moe|vision|yes|$g" \
+  "# REVIEW: 16|part:9b-a1b|6.0|moe|daily|yes|$g" '# REVIEW: REVIEW|part:9b-a1b|6.0|moe|vision|yes|x' > "$c"
+cp "$c" "$T/fit.before"
+fit() { RC=0; out="$(printf '%s\n' "$1" | LLMSTACK_ROOT="$(hw cpu64)" LLMSTACK_CONFIG_DIR="$R" PATH="$T/bin:$PATH" "$S" "${@:2}" 2>&1)" || RC=$?; }
+fit n --adopt-fitting; check "[ $RC -eq 0 ]" "no exits 0"
+expect '^These 2 model\(s\) fit this machine:$'
+expect '^  qwen4:35b-a3b \(37\.0 GB, moe, daily, vision, reasoning\)$'; expect '^  small:8b-a1b \(5\.0 GB, moe, coding\)$'
+reject 'bigdense|unfilled|kimi|huge|part:9b|^  qwen3\.6:35b-a3b \('
+check 'cmp -s "$c" "$T/fit.before"' "no changes nothing"
+fit y --adopt-fitting; check "[ $RC -eq 0 ]" "yes exits 0"
+D="$(date +%Y-%m-%d)"
+check 'grep -qx "# --- Adopted by --adopt-fitting on $D ---" "$c"' "adopt-fitting header"
+for r in daily vision reasoning; do check "grep -qxF \"48|qwen4:35b-a3b|37.0|moe|$r|yes|\$g\" \"\$c\"" "qwen4 $r live"; done
+check 'grep -qxF "8|small:8b-a1b|5.0|moe|coding|yes|$g" "$c"' "small live"
+for t in bigdense:27b unfilled:9b kimi-k3:cloud huge:200b-a10b; do check "grep -q \"^# REVIEW: [^|]*|$t|\" \"\$c\"" "$t still pending"; done
+expect '^  daily: +qwen3\.6:35b-a3b -> qwen4:35b-a3b$'; expect '^  coding: +\(none\) -> small:8b-a1b$'; expect '^  light: +granite4\.2:3b \(unchanged\)$'
+expect 'Run llmstack-ubuntu\.sh --sync-models to pull the new picks\.'
+check 'grep -qx "# Last-Updated: $D" "$c"' "Last-Updated set by --adopt-fitting"
+check 'ls "$c".backup-* >/dev/null 2>&1' "backup kept by --adopt-fitting"
+cp "$c" "$T/fit.after"
+fit n --recommend; check '! printf "%s\n" "$out" | grep "Would fit this machine" | grep -qE "kimi|part:9b|qwen3\.6:35b-a3b"' "Would fit leaves out what --adopt refuses"
+fit y --adopt-fitting; check "[ $RC -eq 0 ]" "nothing to adopt exits 0"
+expect '^No pending suggestion fits this machine; nothing to adopt\.$'; check 'cmp -s "$c" "$T/fit.after"' "nothing changes"
+printf '%s\n' "# REVIEW: 16|tiny:3b|2.0|dense|light|yes|$g" >> "$c"
+fit y --adopt tiny:3b; expect '^No pick changed\.$'
+cp "$c" "$T/fit.combo"
+fit y --adopt part:9b-a1b --adopt-fitting; check "[ $RC -eq 1 ]" "--adopt + --adopt-fitting exits 1"; expect 'Choose one mode'
+fit y --adopt-fitting --recommend; check "[ $RC -eq 1 ]" "--adopt-fitting + --recommend exits 1"
+check 'cmp -s "$c" "$T/fit.combo"' "combined modes change nothing"
+fit y --adopt-fitting --version; check "[ $RC -eq 1 ]" "--adopt-fitting + --version exits 1 (as on Windows)"
+fit y --model --status --adopt-fitting; check "[ $RC -eq 0 ]" "an option value that looks like a mode is not counted"
+
 label="pending suggestions: --recommend and --sync-models report them"
 run --recommend cpu64; PC="$T/pending.catalog"; cp "$CFG/models.catalog" "$PC"
 mkdir -p "$T/pend0"; cp "$PC" "$T/pend0/models.catalog"
@@ -974,10 +1016,11 @@ expect '^  Would fit this machine: qwen3\.5:9b-x \(6\.6 GB\)$'
 expect "^  To adopt one: run llmstack-ubuntu\.sh --adopt <tag>, or delete the leading \"# REVIEW: \" from its rows in $T/pend1/models\.catalog\.$"
 expect '^  3 of them are from families already in your catalogue: llmstack-ubuntu\.sh --refresh-catalog-apply --accept-new adopts those\.$'
 reject 'To adopt them: run .*--accept-new'
+expect '^  To adopt every one that would fit: run llmstack-ubuntu\.sh --adopt-fitting\.$'
 # 1.4.0: a dense row over the dense cap (~4 GB assumed on cpu64) can't be picked, so it doesn't "fit".
 expect 'Dense model cap'; reject 'bigdense'; reject 'unfilled:9b'
 out="$(LLMSTACK_ROOT="$(hw vm7)" LLMSTACK_CONFIG_DIR="$T/pend1" PATH="$T/bin:$PATH" "$S" --recommend 2>&1)"
-expect '^7 suggested model'; reject 'Would fit this machine'
+expect '^7 suggested model'; reject 'Would fit this machine'; reject 'adopt-fitting'
 clear_fakes; export FAKE_LIVE="llama3.3:70b"
 sync 'n n n n n n n n' "$PC"
 check "[ $SYNC_RC -eq 0 ]" "sync exits 0"
