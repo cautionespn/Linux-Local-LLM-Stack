@@ -933,6 +933,7 @@ check 'grep -qE "^# REVIEW: [0-9]+\|qwen3\.6:27b-coding\|[0-9.]+\|dense\|coding\
 printf '%s\n' '# Last-Updated: 2026-01-01' '16|qwen3.6:9b|6.6|dense|daily|yes|x' '# REVIEW: 48 | qwen4:35b-a3b | 37.0 | moe | daily | yes | x' > "$c"
 out="$(printf 'y\n' | refresh "$R" --adopt qwen4:35b-a3b)"; rc=$?
 check "[ $rc -eq 0 ] && grep -qE '^48 \| qwen4:35b-a3b \|' \"\$c\"" "padded REVIEW line adopted"
+out="$(LLMSTACK_ROOT="$(hw cpu64)" LLMSTACK_CONFIG_DIR="$R" PATH="$T/bin:$PATH" "$S" --recommend 2>&1)"; expect 'daily: +qwen4:35b-a3b$'
 cp "$c" "$T/pad.before"; out="$(printf 'y\n' | refresh "$R" --adopt ,)"; rc=$?
 check "[ $rc -eq 1 ]" "comma-only --adopt exits 1"; expect 'adopt needs a tag'; check 'cmp -s "$c" "$T/pad.before"' "comma-only --adopt changes nothing"
 printf '%s\n' '16|qwen3.6:9b|6.6|dense|daily|yes|x' '# REVIEW: 48|qwen4:35b-a3b|37.0|moe|daily|yes|x' > "$c"
@@ -942,6 +943,15 @@ printf '%s\n%s' '# Last-Updated: 2026-01-01' '32|qwen3.6:35b-a3b|23|moe|daily|ye
 printf '<a href="/library/qwen3.6:latest">\n' > "$PG/qwen3.6.tags.html"; export FAKE_LIVE="llama3.3:70b qwen3.6:35b-a3b"
 out="$(printf 'n\n' | refresh "$R" --refresh-catalog-apply)"
 expect 'No changes: the proposal matches your catalogue\.'
+printf '%s\n' '# Last-Updated: 2026-01-01' '16|qwen3.6:9b|6.6|dense|daily|yes|x' '# REVIEW: 24|qwen3.6:27b|17.8|dense|daily|yes|p' \
+  '# REVIEW: 24|qwen3.6:27b-instruct|17.9|dense|daily|yes|p' '# REVIEW: 4 | qwen3.6:14b | 9.0 | dense | daily | yes | padded' > "$c"
+printf '<a href="/library/qwen3.6:27b">\n<a href="/library/qwen3.6:27b-instruct">\n<a href="/library/qwen3.6:14b">\n' > "$PG/qwen3.6.tags.html"
+export FAKE_LIVE="llama3.3:70b qwen3.6:9b qwen3.6:27b qwen3.6:27b-instruct qwen3.6:14b"
+out="$(refresh "$R" --refresh-catalog --accept-new)"; p="$c.proposed"
+check 'grep -qE "^[0-9]+\|qwen3\.6:27b\|" "$p" && ! grep -qE "^[0-9]+\|qwen3\.6:27b-instruct\|" "$p"' "two pending builds: the first is accepted, not neither"
+check 'grep -qE "^[0-9]+\|qwen3\.6:14b\|" "$p" && ! grep -q "^# REVIEW: .*qwen3\.6:14b" "$p"' "padded pending line removed when its tag is accepted"
+mv "$p" "$c"; out="$(refresh "$R" --refresh-catalog --accept-new)"
+check '! grep -q "qwen3\.6:27b-instruct" "$c.proposed"' "the other build's REVIEW line dropped next run"
 unset FAKE_LIVE FAKE_PAGES
 
 label="pending suggestions: --recommend and --sync-models report them"
