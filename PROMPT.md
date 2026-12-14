@@ -12,7 +12,7 @@
 > private meta repository. The rules they share with this spec are copied
 > in below; the rest are the maintainer's working notes.
 
-# 20 — Rebuild spec: Linux-Local-LLM-Stack (`llmstack-ubuntu.sh` v1.3.0)
+# 20 — Rebuild spec: Linux-Local-LLM-Stack (`llmstack-ubuntu.sh` v1.4.0)
 
 **Use this prompt to rebuild the repository from an empty folder, or to change it.**
 - Give the whole file to Claude with the instruction: *"Build (or update) the repository described here. Follow it exactly; where it is silent, ask."*
@@ -22,7 +22,7 @@
 | | |
 |---|---|
 | Repository | `cautionespn/Linux-Local-LLM-Stack` (public, GPL v3) |
-| Current version | 1.3.0 (2026-11-28), tag `1.3.0` |
+| Current version | 1.4.0 (2026-12-14), tag `1.4.0` |
 | Catalogue generation | 3.4.0 |
 | Verified on | CI only: real installs on GitHub `ubuntu-24.04` (amd64, both runtimes) and `ubuntu-24.04-arm`; unit tests on 24.04 and in an `ubuntu:26.04` container |
 | Not verified | real GPU hardware, a real 26.04 install, `ubuntu-drivers install` |
@@ -216,6 +216,7 @@ The deliverables are:
 - `--check-models`
 - `--refresh-catalog`
 - `--refresh-catalog-apply`
+- `--adopt TAG` (repeatable, or comma-separated)
 - `--version`
 - `--help` (also `-h`)
 
@@ -391,9 +392,11 @@ When stdin is a list of answers, as in tests, loops that prompt must not consume
   - Print one progress line per family: `  [<i>/<n>] <family>: <k> new candidate(s)`. After a fallback the line continues `. Tags page unavailable for <family>; probed common sizes instead.`; a discovered family whose page can't be read prints `  [<i>/<n>] <family>: tags page unavailable`.
 - **One candidate per model, not one per build.** From a page's tags:
   1. Drop `latest`.
-  2. Drop every tag with a build token. Split the tag on `-`; a build token matches, case-insensitively, `q[0-9].*`, `fp16`, `bf16`, `nvfp4`, `mxfp8`, `mlx.*`, `mtp.*` or `dflash.*`. So `27b-coding-mtp-q4_K_M`, `35b-a3b-mlx-bf16` and `125b-mlx` are dropped, and `26b-a4b-it-qat` and `35b-a3b-coding` are kept.
-  3. If nothing survives step 2, keep instead the tags whose only build token is a final `q4_K_M` (`qwen3.8-flash-next` publishes only builds such as `125b-a6b-q4_K_M`, 2026-11-28).
-  4. Probe each survivor's manifest, longest tag first; only a 200 counts. Skip a tag already in the catalogue or already suggested, and skip a tag whose manifest ID (the first 12 hex characters of the SHA-256 of the manifest, as in `--sync-models`) equals that of a catalogue tag or `# REVIEW:` suggestion of the same family, or of a candidate already kept: it is an alias (`qwen3.6:35b` serves the same model as `qwen3.6:35b-a3b`). Longest-first keeps the more explicit name. Pending suggestions must seed the IDs, or the alias of a suggestion still waiting for review is suggested on the next refresh (independent review, 2026-11-28).
+  2. Drop every **hosted** tag: one with a `-`-separated token `cloud` (`cloud`, `27b-cloud`, `1017-cloud`). It runs on ollama.com, not on this machine, and its 0.1 GB manifest "fits" any machine (deepthought, 2026-12-14).
+  3. Drop every tag with a **build token**. Split the tag on `-`; a build token matches, case-insensitively, `q[0-9].*`, `iq[0-9].*`, `int[0-9].*`, `f16`, `f32`, `fp8`, `fp16`, `fp32`, `bf16`, `nvfp4`, `mxfp8`, `qat`, `mlx.*`, `mtp.*` or `dflash.*`. So `27b-coding-mtp-q4_K_M`, `35b-a3b-mlx-bf16`, `125b-mlx`, `35b-a3b-int8`, `26b-a5b-iq4_NL`, `40b-a2b-qat-int4` and `12b-it-qat` are dropped, and `35b-a3b-coding` is kept. Before macOS 3.10.0 and Ubuntu and Windows 1.4.0, `int*`, `iq*`, `f16`/`f32`/`fp8`/`fp32` and `qat` were not build tokens, so `qwen3.5:35b-a3b-int8` (37.8 GB) became a live row and outranked `qwen3.6:35b-a3b` (23 GB) on size alone (deepthought, 2026-12-14).
+  4. If nothing survives step 3, keep instead the tags whose only build token is a final `q4_K_M` (`qwen3.8-flash-next` publishes only builds such as `125b-a6b-q4_K_M`, 2026-11-28).
+  5. Probe each survivor's manifest, longest tag first; only a 200 counts. Skip a tag already in the catalogue or already suggested, and skip a tag whose manifest ID (the first 12 hex characters of the SHA-256 of the manifest, as in `--sync-models`) equals that of a catalogue tag or `# REVIEW:` suggestion of the same family, or of a candidate already kept: it is an alias (`qwen3.6:35b` serves the same model as `qwen3.6:35b-a3b`). Longest-first keeps the more explicit name. Pending suggestions must seed the IDs, or the alias of a suggestion still waiting for review is suggested on the next refresh (independent review, 2026-11-28).
+  6. Skip a tag that is **another build** of a model already present. Its **model key** is the part after the colon, split on `-`, with build tokens and the tokens `it` and `instruct` removed (case-insensitive), the rest joined by `-`. A candidate whose model key equals that of a catalogue tag or `# REVIEW:` suggestion of the same family, or of a candidate already kept, is skipped: `gemma4:26b-a4b` beside the catalogue's `gemma4:26b-a4b-it-qat`, `qwen3.6:27b` beside a suggested `qwen3.6:27b-instruct`. Different manifests are not enough to make two builds two models.
 - **`--discover`** also reads `https://ollama.com/library?sort=newest` (timeout 15 s) and takes the first `DISCOVER_NEWEST=60` distinct family names (`$Script:DiscoverNewest` on Windows) not already in the catalogue. Each is handled exactly like a catalogue family, except that a family whose tags page fails yields nothing (no size fallback: it would cost about 30 probes per family). A family does **not** need a `:latest` tag; requiring one hid `qwen3.8-flash-next` (LLM-016). The scrape is fragile HTML, so it is wholly optional and fail-soft: if the index can't be fetched, say "Could not fetch the library index; skipping discovery." and carry on.
 - **Every field of a candidate is filled in by the program** (Chris, 2026-11-28: suggestions must not need hand-editing):
   - **SIZE** is the sum of the `size` fields of the manifest's config and layers, in GB (10^9 bytes), rounded **up** to one decimal place (22,621,314,381 bytes → `22.7`). If it can't be read, `REVIEW`.
@@ -401,39 +404,64 @@ When stdin is a list of answers, as in tests, loops that prompt must not consume
   - **ARCH** is `moe` when a `-`-separated token of the tag matches `a<digits>b` (`35b-a3b`, `26b-a4b-it-qat`) or when the `arch` shown on the tag's page, `https://ollama.com/library/<family>:<tag>`, contains `moe` (`qwen35moe`). Otherwise `dense`. The page's `arch` names some MoE models without "moe" (`gemma4`, `gpt-oss`, `qwen4exp`, checked 2026-11-28), so such a model counts as dense: the stricter choice, since the dense speed gate then applies. The page is read only when the tag has no `a<digits>b` token. Parse the `arch` value as the text of the span that follows `<span class="hidden sm:block">arch</span>`, allowing whitespace and line breaks between and inside the spans, and trim it: a line break must never reach NOTES (independent review, 2026-11-28).
   - **ROLE** comes from the family page, `https://ollama.com/library/<family>`, whose capability badges are spans with class `bg-indigo-50` reading `vision`, `tools`, `thinking`, `audio` or `embedding` (checked 2026-11-28):
     - a family with the `embedding` capability yields **no** candidates;
-    - a tag or family whose name contains `coder`, `codestral` or `devstral` gets one row, role `coding`;
+    - a **coding model** gets one row, role `coding`. It is one whose family or tag contains `coder`, `coding` or `devstral`, or has a token (splitting on `-`, `:` and `.`) that begins with `code`: `qwen3-coder`, `starcoder2`, `codestral`, `codellama`, `north-mini-code-1.0`, `qwen3.6:27b-coding`. Before macOS 3.10.0 and Ubuntu and Windows 1.4.0 only `coder`, `codestral` and `devstral` counted, so `qwen3.6:27b-coding` became daily, vision and reasoning rows (deepthought, 2026-12-14);
     - any other gets a `daily` row, plus a `vision` row when the family lists `vision` and a `reasoning` row when it lists `thinking`, in that order;
     - if the family page can't be read, the candidate gets a `daily` row only and NOTES say `capabilities unknown`; with `--accept-new` such a family's candidates stay comments, because their roles may be incomplete.
   - **NOTES** is `Auto-added <YYYY-MM-DD> by --refresh-catalog (arch <page arch, trimmed, or "from tag" or "unknown">; <capabilities, comma-separated, or "no capabilities listed" when the page lists none, or "capabilities unknown" when it can't be read>). Edit freely.`
   - VERIFIED is `yes`.
 - One row per role, so one candidate can give up to three lines.
 - **Without `--accept-new`**, each row is appended **only as a comment**: `# REVIEW: <MIN_RAM>|<tag>|<SIZE>|<ARCH>|<ROLE>|yes|<NOTES>`.
-  - The first one is preceded by `# --- Suggested by --refresh-catalog: delete '# REVIEW: ' to adopt a row, or run --refresh-catalog-apply --accept-new ---`. No second `# --- Suggested by --refresh-catalog` header is ever added (an older header counts).
+  - The first one is preceded by `# --- Suggested by --refresh-catalog: run --adopt <tag>, or delete '# REVIEW: ' to adopt a row ---`. No second `# --- Suggested by --refresh-catalog` header is ever added (an older header, of any wording, counts).
   - A tag already present in a `# REVIEW: <anything>|<tag>|` line (the old all-REVIEW form included) is not suggested again.
 - **With `--accept-new`** (refresh modes only; `-AcceptNew` on Windows), candidates from the catalogue's **own families** become **live rows**, appended under `# --- Added by --accept-new on <YYYY-MM-DD>: generated rows, edit freely ---`. Candidates found by `--discover` are still only `# REVIEW:` comments: an unfamiliar family must not become a pick unseen.
   - Pending `# REVIEW:` tags of the catalogue's own families are vetted again (not skipped as "already suggested"), and when one is accepted every `# REVIEW:` line for its tag is removed. A pending tag that is not accepted (gone from the page, no longer live, SIZE or MIN_RAM `REVIEW`) keeps its existing comment and gets **no** new one, so comments never pile up.
   - Pending tags of the family that are not on this run's candidate list still seed the alias IDs, so the alias of a pending tag that has dropped off the page is not accepted beside it.
   - A candidate whose SIZE or MIN_RAM is `REVIEW` is never made live; it stays a `# REVIEW:` comment.
   - Picks stay "the largest that fits", so an accepted model can become a pick. That is the point of the switch, and why `--refresh-catalog-apply` still shows the diff and asks once, defaulting to no.
+- **Generated rows are re-vetted on every refresh** (with or without `--accept-new`). A live row whose NOTES still read as generated — they begin `Auto-added ` and end `Edit freely.` — is the program's, not a person's, so the current candidate rules apply to it again. It needs no network. Walking the file in order, such a row is commented out in place as `# REJECTED (<reason>): <row as read>` when:
+  - its tag is hosted: reason `hosted on ollama.com, not local`;
+  - its tag has a build token: reason `a build, not a separate model`;
+  - its model key equals that of a kept live row of the same family with a different tag — any row a person wrote (wherever it is in the file), or a generated row earlier in the file that was not rejected: reason `another build of <that tag>`;
+  - it is a coding model and its ROLE is not `coding`, or it is not a coding model and its ROLE is `coding`: reason `role <ROLE> does not fit this model`.
+
+  A rejected row is not probed. A row whose NOTES a person has changed is never re-vetted: it is human judgment. A tag with no row left live counts as **absent** for this run's candidates, so a model the rules still allow comes back correctly in the same run (`qwen3.6:27b-coding` returns as one `coding` row: live with `--accept-new`, else a `# REVIEW:` comment). Before macOS 3.10.0 and Ubuntu and Windows 1.4.0 nothing re-checked generated rows, so the 3.9.0 rules' mistakes stayed live (deepthought, 2026-12-14).
+- **Pending suggestions are re-vetted the same way.** A `# REVIEW:` line is dropped from the proposal when its tag is hosted, has a build token, or has the model key of a live row of its family with a different tag, or when its ROLE is not `REVIEW` and does not fit the coding rule. A tag whose lines are all dropped counts as absent, so it is suggested again, correctly, if the rules still allow it. These lines are generated comments, so nothing a person wrote is lost.
+- The proposal's summary line reads `Summary: <live> live, <dead> dead, <s> new suggestion(s) added as "# REVIEW:" comments, <a> new live row(s), <r> generated row(s) rejected, <p> suggestion line(s) dropped.`
 - The proposal leaves `Last-Updated` alone.
 - Field trimming must not mangle apostrophes. In bash that means parameter expansion, never `xargs`.
 
 **`--refresh-catalog-apply`.**
 - Builds a proposal **in this run**. A leftover `.proposed` file from an earlier run is never applied, notably when the registry is now unreachable.
-- Shows the diff and asks, defaulting to no.
+- **When the proposal is identical to the live file**, it prints `No changes: the proposal matches your catalogue.` and asks `Mark the catalogue as reviewed today (sets Last-Updated)?`, defaulting to no. On yes it backs up and sets `Last-Updated` to today, nothing else. Either way it deletes the proposal. Before macOS 3.10.0 and Ubuntu and Windows 1.4.0 it showed an empty diff, asked to replace the file with itself, and stamped the date as if rows had been reviewed (deepthought, 2026-12-14).
+- Otherwise it shows the diff and asks, defaulting to no.
 - On yes: backs up, replaces the live file, sets `Last-Updated` to today, and deletes the proposal.
+
+**`--adopt <tag>`** (`-Adopt <tag>` on Windows) makes pending suggestions live, by name. It is how a `--discover` find becomes a pick: a person names it, so no unfamiliar family becomes a pick unseen.
+- It is a mode of its own. It takes one or more tags, by repeating the option or separating tags with commas (on Windows, a string array). `--discover` and `--accept-new` do not apply to it.
+- Every `# REVIEW:` line of each named tag is taken. A tag is refused, with its reason, when:
+  - it has no `# REVIEW:` line: `not a pending suggestion`;
+  - it already has a live row: `already in the catalogue`;
+  - any of its lines has MIN_RAM, SIZE, ARCH or ROLE `REVIEW`: `has unfilled fields; run --refresh-catalog first, or edit the row by hand`;
+  - it is hosted, or has a build token: the re-vetting reason.
+
+  If any tag is refused, it prints every refusal, changes nothing, and exits 1, so a typo can't half-apply a list.
+- It needs no network: the suggestion was vetted when it was made, and `--check-models` or a refresh re-checks it later.
+- The new catalogue removes the tags' `# REVIEW:` lines and appends their rows as live rows, unchanged and in the order they appeared, under `# --- Adopted by --adopt on <YYYY-MM-DD> ---`. NOTES stay as generated, so later refreshes re-vet these rows like any other generated row.
+- It shows the diff and asks `Adopt <n> model(s) into the live catalogue?`, defaulting to no. On yes it backs up, replaces the live file, sets `Last-Updated` to today (a person chose these rows), and prints `Run <script> --recommend to see the picks, then --sync-models to pull.` On no nothing changes and it exits 0.
 
 **Pending suggestions.** `--recommend` (after its picks) and `--sync-models` (after its picks in step 3, or after its "Nothing in the catalogue fits" warning) count the `# REVIEW:` lines in the live catalogue. When there are any, they print:
 
 ```
 <n> suggested model(s) in the catalogue await review (# REVIEW: lines). They are never picked until reviewed.
   Would fit this machine: <tag> (<size> GB), <tag> (<size> GB)
-  To adopt them: run <script> --refresh-catalog-apply --accept-new, or delete the leading "# REVIEW: " from a row in <catalogue path>.
+  To adopt one: run <script> --adopt <tag>, or delete the leading "# REVIEW: " from its rows in <catalogue path>.
+  <k> of them are from families already in your catalogue: <script> --refresh-catalog-apply --accept-new adopts those.
 ```
 
 - `<n>` counts distinct tags, not lines (one tag can have a line per role).
-- "Would fit" lists distinct tags, in catalogue order, whose SIZE is numeric and within the budget and whose MIN_RAM, when numeric, is at most the system RAM; the line is omitted when none fits.
-- `<script>` is the script's name as invoked (`$SCRIPT_NAME`; on Windows `.\llmstack-windows.ps1` and `-RefreshCatalogApply -AcceptNew`).
+- "Would fit" lists distinct tags, in catalogue order, whose SIZE is numeric and within the budget, whose MIN_RAM, when numeric, is at most the system RAM, and, when the ARCH is `dense` and the platform has a dense cap, whose SIZE is within that cap. Those are the gates a pick must pass, so a tag listed there could be picked once adopted. The line is omitted when none fits.
+- `<k>` counts the distinct pending tags whose family has a live row. That line is printed only when `<k>` is above 0. Before macOS 3.10.0 and Ubuntu and Windows 1.4.0 the report offered `--accept-new` for every suggestion, though by design it never adopts a `--discover` find, so following it changed nothing (deepthought, 2026-12-14).
+- `<script>` is the script's name as invoked (`$SCRIPT_NAME`; on Windows `.\llmstack-windows.ps1`, with `-Adopt <tag>` and `-RefreshCatalogApply -AcceptNew`).
 - Nothing is printed when there are no `# REVIEW:` lines. This is the only place these suggestions surface; before it, a confirmed apply added them and nothing said so (deepthought, 2026-11-28, LLM-016).
 
 **`--update`** runs `--check-models` after updating.
@@ -652,7 +680,7 @@ The README covers:
 **Unit** (`ubuntu-24.04`):
 - `bash tests/unit.sh` (see `40-ci-and-testing.md` for the harness).
   - Sync resuming uses the same cases as macOS (`FAKE_PULL_SCRIPT`, `LLMSTACK_RESUME_PAUSE=0`), with the stub writing into `LLMSTACK_BLOBS_DIR`. When not run as root, a store with mode 000 and a sudo that refuses gives "can't be read here". No blobs folder at all gives ten pulls; progress that turns unknown at attempt 11 stops at once, "after 11 attempts".
-  - Refresh uses the same cases as macOS 3.9.0 (filled fields, the MIN_RAM rule against the built-in rows, `--accept-new`) and 3.8.0 (tags page, build-tag filter, aliases, SIZE and ARCH, size-probe fallback, `--discover` without `:latest`, aliases of pending suggestions on a second refresh, a latest-only page, the pending-suggestions report in `--recommend` and `--sync-models`).
+  - Refresh uses the same cases as macOS 3.9.0 (filled fields, the MIN_RAM rule against the built-in rows, `--accept-new`) and 3.8.0 (tags page, build-tag filter, aliases, SIZE and ARCH, size-probe fallback, `--discover` without `:latest`, aliases of pending suggestions on a second refresh, a latest-only page, the pending-suggestions report in `--recommend` and `--sync-models`), and 3.10.0 (re-vetting, the wider build filter, hosted tags, model keys, the coding rule, `--adopt`, the empty-diff apply and the report's dense cap and hint).
 - Real read-only `--recommend` on the runner.
 - A live tag guard: a 404 fails, anything else warns.
 - A `continue-on-error` step that diffs the rows against the latest macOS release (`MACOS_SCRIPT`), warning on drift.
@@ -690,6 +718,7 @@ Write each "gone" check as `if cmd; then fail; fi`: a bare `! cmd` never fails a
 
 | Version | Change |
 |---|---|
+| 1.4.0 (2026-12-14) | Refresh drops hosted (`cloud`) tags and more build tags (`int*`, `iq*`, `qat`, `f16`…), skips other builds of a model already present, gives `-code`/`-coding` models only the coding role, and re-vets generated rows and pending suggestions, commenting out the ones the rules now reject; `--adopt <tag>` makes named suggestions live (the way a `--discover` find becomes a pick); the pending report's hint is accurate and its "Would fit" applies the dense cap; an apply with nothing to change only offers to mark the catalogue reviewed (deepthought, 2026-12-14) |
 | 1.3.0 (2026-11-28) | Suggestions arrive complete (MIN_RAM, ARCH, ROLE and NOTES filled in by the program); `--accept-new` adds new models from the catalogue's own families as live rows in one confirmed apply |
 | 1.2.0 (2026-11-28) | `--refresh-catalog` reads each family's real tags from its ollama.com tags page (one candidate per model, aliases skipped, SIZE and ARCH filled in); `--discover` scans the newest 60 families and no longer needs `:latest`; `--recommend` and `--sync-models` report pending `# REVIEW:` suggestions |
 | 1.1.0 (2026-10-19) | `--sync-models` resumes a cut-off pull by itself while Ollama's saved progress grows; it stops after 3 attempts in a row with none, or after 10 when progress can't be read (the store is read directly or with `sudo -n`); `LLMSTACK_BLOBS_DIR` test hook |
